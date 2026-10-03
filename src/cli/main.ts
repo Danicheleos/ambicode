@@ -7,6 +7,7 @@ import { BUNDLE_OPTIONS, renderBundle, runBundle } from './commands/bundle.ts';
 import { CONFIG_OPTIONS, renderConfig, runConfig } from './commands/config.ts';
 import { INIT_OPTIONS, renderInit, runInit } from './commands/init.ts';
 import { LOCATE_OPTIONS, renderLocate, runLocate } from './commands/locate.ts';
+import { NOTE_SAVE_OPTIONS, renderNoteSave, runNoteSave } from './commands/note.ts';
 import { POLICY_OPTIONS, renderPolicy, runPolicy } from './commands/policy.ts';
 import { POLICY_CHECK_OPTIONS, renderPolicyCheck, runPolicyCheck } from './commands/policy-check.ts';
 import { PREPARE_OPTIONS, renderPrepare, runPrepare } from './commands/prepare.ts';
@@ -15,10 +16,6 @@ import type { ViewOutput } from './commands/view.ts';
 import { VIEW_OPTIONS } from './view-options.ts';
 import { validateTargetArgs } from './target-option.ts';
 
-/**
- * The helper the AMBICODE skills call. Every command prints a human summary or,
- * with `--json`, the same data structured, so the two cannot drift apart.
- */
 export const USAGE = `ambicode <command> [options]
 
   init                    Detect projects and write .ambicode/config.yaml.
@@ -30,6 +27,7 @@ export const USAGE = `ambicode <command> [options]
   policy [paths...]       Print the policy that applies.
                             --project <id>
                             --activity <review|task|plan|investigate>
+                            --rule <pack/rule>   repeatable: print only those rules
 
   policy check <file...>  Validate candidate policy pack files that are not yet
                           referenced from .ambicode/config.yaml: the schema, the
@@ -44,10 +42,20 @@ export const USAGE = `ambicode <command> [options]
                           To resolve policy for a path literally named "check",
                           write "policy -- check".
 
+  note save               Save a skill's note under .ambicode/task/<slug>/ from
+                          standard input. The CLI names the file, stamps the time
+                          and adds the label; skills do not write that directory.
+                            --task <slug>         The task directory (a requirement id
+                                                  or a short kebab of the request).
+                            --kind <kind>         investigation | plan | notes
+
   locate [terms...]       A ranked shortlist of the files a request is probably
                           about, each with the reason it ranked: path and
                           filename shape, file contents, and which files
                           habitually change with the ones already matched.
+                          Only source files are listed (tests, styles, markup
+                          and data are not); projects[].shortlist in
+                          .ambicode/config.yaml sets include and exclude globs.
                           Nothing is indexed, cached, or written; it is a
                           starting point to confirm, not an answer.
                             --project <id>        Required when more than one
@@ -80,6 +88,12 @@ export const USAGE = `ambicode <command> [options]
                                                   repeatable. Without any, the
                                                   terms come from the requirement
                                                   text when evidence is supplied.
+                            --task-open <text>    Name this request's task directory:
+                                                  a ticket id, or the request in
+                                                  words. The output's task.slug is
+                                                  the directory note save and
+                                                  review take. A requirement's id
+                                                  wins over the text.
                             --with-contract       Inline the shared operating
                                                   contract's text, for a session
                                                   the AMBICODE hook never reached.
@@ -104,6 +118,14 @@ export const USAGE = `ambicode <command> [options]
                                                   input. Required whenever
                                                   --requirement is used.
                             --approve <key>       Authorize one proposed run; repeatable.
+                            --decline <key>       Refuse one proposed run; repeatable.
+                                                  The check is reported as a gap
+                                                  somebody chose, and the review
+                                                  goes on without it.
+                            --task <slug>         Save under this task's directory.
+                                                  Without it, the first --requirement
+                                                  names the directory, and a run with
+                                                  neither belongs to no task.
                             --exclude <glob>      Do not review paths matching this
                                                   glob; repeatable, added to
                                                   review.excludePaths. The way past a
@@ -115,6 +137,11 @@ export const USAGE = `ambicode <command> [options]
                                                   more than the work in hand.
                                                   Both state the gap in the report,
                                                   and neither may empty the review.
+                            --context <path>      An unchanged file that relies on the
+                                                  change, for the reviewer to check;
+                                                  repeatable. Local targets only. The
+                                                  review also looks up files that
+                                                  mention names the change touches.
                             --with-tests          Review the change's test code too.
                                                   --mr leaves it out by default: no
                                                   check executes it there, so it costs
@@ -130,8 +157,11 @@ export const USAGE = `ambicode <command> [options]
                             --evidence <file|->   The retrieved requirement evidence,
                                                   or "-" for standard input.
                             --approve <key>       Authorize one proposed run; repeatable.
+                            --decline <key>       Refuse one proposed run; repeatable.
+                            --task <slug>         Save under this task's directory.
                             --exclude <glob>      Do not review matching paths; repeatable.
                             --only <glob>         Review only matching paths; repeatable.
+                            --context <path>      Unchanged file relying on the change; repeatable.
                             --with-tests          Include the change's test code (--mr).
 
   view                  Open a saved review in a local page on 127.0.0.1, to
@@ -157,10 +187,8 @@ type Rendered = {
   /** A command that keeps serving until this settles, e.g. the review page. */
   wait?: { until: Promise<string>; stop: (reason: string) => Promise<void> };
   /**
-   * A nonzero status for a command whose *finding* is the outcome, not a
-   * failure to run: `policy check` printed its report in full and then exits
-   * nonzero because a diagnostic was an error. An operator error still throws
-   * and still exits 2; this is neither that nor success.
+   * Nonzero when the *finding* is the outcome (e.g. `policy check` reported an
+   * error) rather than a failure to run; an operator error still throws and exits 2.
    */
   exitCode?: number;
 };
@@ -173,12 +201,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
-  // The packaged PostToolUse/SessionStart/PostCompact/SessionEnd hook entry
-  // point (doc 04 P2.4 correction G): a completely different I/O contract
-  // from every other command — stdin JSON in, the exact hook JSON contract
-  // out, always exit 0, never the `{text, data}`/`--json` shape the rest of
-  // this dispatcher uses — so it is handled here, before `SPECS`/`dispatch`,
-  // rather than forced through option parsing it does not have.
+  // The hook entry point has its own I/O contract (stdin JSON in, hook JSON out,
+  // always exit 0), so it bypasses option parsing and `dispatch`.
   if (command === 'hook') {
     const { runHook, MAX_HOOK_INPUT_BYTES } = await import('../hook/run-hook.ts');
     const runtime = await createRuntime();
@@ -188,12 +212,10 @@ export async function main(argv: readonly string[]): Promise<number> {
     return 0;
   }
 
-  // The one two-word command. `policy`'s operands are paths, so the subcommand
-  // is recognized here, once, rather than by `runPolicy` inspecting its own
-  // operands: a path literally named "check" stays reachable as
-  // `policy -- check`, which does not match this.
-  const name = command === 'policy' && rest[0] === 'check' ? 'policy check' : command;
-  const commandArgv = name === 'policy check' ? rest.slice(1) : rest;
+  // Recognized here rather than by `runPolicy` inspecting its operands, so a
+  // path literally named "check" stays reachable as `policy -- check`.
+  const name = command === 'policy' && rest[0] === 'check' ? 'policy check' : command === 'note' && rest[0] === 'save' ? 'note save' : command;
+  const commandArgv = name === 'policy check' || name === 'note save' ? rest.slice(1) : rest;
 
   const spec = SPECS[name];
   if (spec === undefined) {
@@ -202,12 +224,9 @@ export async function main(argv: readonly string[]): Promise<number> {
   }
 
   try {
-    // Parsed once, before any runtime exists: a bad argument must not reach a
-    // process, the filesystem or a provider, and a good one must not be re-judged.
+    // Parsed and validated before any runtime exists: a bad argument must not
+    // reach a process, the filesystem or a provider.
     const args = parseArgs(name, commandArgv, spec);
-    // Combination rules are decided here too, still before a runtime exists:
-    // a conflicting target must not create a temporary directory, start git,
-    // or reach a provider first.
     validateCombination(name, args);
     const rendered = await dispatch(name, args);
     process.stdout.write(
@@ -225,13 +244,13 @@ export async function main(argv: readonly string[]): Promise<number> {
 
 const VERSION_OPTIONS = { flags: ['json'] } as const;
 
-/** Every command accepts `--json`; the rest of each spec is the command's own. */
 export const SPECS: Record<string, OptionSpec | undefined> = {
   init: INIT_OPTIONS,
   config: CONFIG_OPTIONS,
   locate: LOCATE_OPTIONS,
   policy: POLICY_OPTIONS,
   'policy check': POLICY_CHECK_OPTIONS,
+  'note save': NOTE_SAVE_OPTIONS,
   prepare: PREPARE_OPTIONS,
   review: REVIEW_OPTIONS,
   bundle: BUNDLE_OPTIONS,
@@ -239,7 +258,6 @@ export const SPECS: Record<string, OptionSpec | undefined> = {
   version: VERSION_OPTIONS,
 };
 
-/** Per-command rules that need more than one option to decide. */
 function validateCombination(command: string, args: ParsedArgs): void {
   if (command === 'review' || command === 'bundle') validateTargetArgs(command, args);
 }
@@ -262,14 +280,15 @@ async function dispatch(command: string, args: ParsedArgs): Promise<Rendered> {
     }
     case 'policy check': {
       const output = await runPolicyCheck(runtime, args);
-      // The report is the deliverable either way; the status says whether the
-      // candidate files are usable, so a skill can loop on it without parsing.
       return { text: renderPolicyCheck(output), data: output, ...(output.ok ? {} : { exitCode: 1 }) };
+    }
+    case 'note save': {
+      const output = await runNoteSave(runtime, args);
+      return { text: renderNoteSave(output), data: output };
     }
     case 'locate': {
       const output = await runLocate(runtime, args);
-      // Compact, like `prepare`: its reader is a model deciding where to look,
-      // and indentation on a path list carries no information (R2).
+      // Compact: its reader is a model, and indentation on a path list carries no information.
       return { text: renderLocate(output), data: output, json: 'compact' };
     }
     case 'prepare': {
@@ -287,9 +306,8 @@ async function dispatch(command: string, args: ParsedArgs): Promise<Rendered> {
     case 'view': {
       // Loaded here and nowhere else: see `view-options.ts`.
       const { renderView, runView } = await import('./commands/view.ts');
-      // stderr, so a `--json` reader of stdout still receives one document. The
-      // page writes here for up to its idle timeout; a closed reader (EPIPE)
-      // must cost the diagnostic line, not the page.
+      // stderr, so a `--json` reader of stdout still receives one document; a
+      // closed reader (EPIPE) must cost the diagnostic line, not the page.
       process.stderr.on('error', () => undefined);
       const output = await runView(runtime, args, { log: (line) => process.stderr.write(`${line}\n`) });
       return {
@@ -306,7 +324,6 @@ async function dispatch(command: string, args: ParsedArgs): Promise<Rendered> {
 }
 
 
-/** The page runs until it idles out, is stopped, or the operator signals it. */
 async function serveUntilStopped(wait: {
   until: Promise<string>;
   stop: (reason: string) => Promise<void>;
@@ -349,9 +366,8 @@ async function versionOutput(
 }
 
 /**
- * An operator-facing failure prints its code, the field at fault, and what to
- * do; it never prints a stack trace, because a stack is not an instruction.
- * Anything unrecognized is a defect and keeps its stack.
+ * An operator-facing failure prints its code, field and remedy, never a stack;
+ * anything unrecognized is a defect and keeps its stack.
  */
 function reportFailure(error: unknown): number {
   if (isAmbicodeError(error)) {

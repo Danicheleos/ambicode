@@ -11,22 +11,15 @@ import { createRuntime } from '../composition/root.ts';
 import { ProjectConfig } from '../contracts/config.ts';
 import type { LocateCandidate } from '../contracts/locate.ts';
 import { Git } from '../git/git.ts';
+import { TempRepo } from '../testing/temp-repo.ts';
 import { nodeFileSystem, type FileSystem } from '../ports/filesystem.ts';
 import { NodeProcessRunner } from '../ports/node-process-runner.ts';
-import { locate, pathHit, PREPARE_SHORTLIST_LIMIT, termsFromRequirements } from './locate.ts';
+import { locate, pathHit, PREPARE_SHORTLIST_LIMIT, shortlistRules, termsFromRequirements } from './locate.ts';
 import { matchesGlob } from '../util/glob.ts';
 
 /**
- * R4: the boundary shortlist has to beat the thing it replaces — an agent
- * grepping for a keyword — or it is not worth the git calls. These tests run
- * against `ts-feature-boundary`, a fixture built so that keyword matching
- * alone gets the answer wrong: the decoy `src/legacy/invoice-export.ts` has
- * the term in its filename and in its text, exactly like the route and the
- * test that really belong to the feature. Only co-change tells them apart.
- *
- * The fixture is materialized by the shipped `fixtures/materialize.mjs`, so
- * these tests exercise the same repository the eval case scaffolds rather
- * than a second copy that can drift from it.
+ * In `ts-feature-boundary` the decoy `src/legacy/invoice-export.ts` carries the
+ * term in its name and text like the real feature files; only co-change tells them apart.
  */
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -53,9 +46,9 @@ async function materialize(name: string): Promise<string> {
   return destination;
 }
 
-/** One project covering the whole repository, without needing a config file. */
 function wholeRepositoryProject(id = 'app'): ProjectConfig {
-  return ProjectConfig.parse({ id, root: '.', ecosystem: 'typescript' });
+  // Ranking tests see every file; what may be listed at all is tested in 'R4 which files may be listed'.
+  return ProjectConfig.parse({ id, root: '.', ecosystem: 'typescript', shortlist: {} });
 }
 
 function gitFor(root: string): Git {
@@ -66,7 +59,6 @@ function rankOf(candidates: readonly LocateCandidate[], candidatePath: string): 
   return candidates.findIndex((candidate) => candidate.path === candidatePath);
 }
 
-/** Records every mutating call, so a write behind the port's back is visible. */
 function recording(inner: FileSystem): { fs: FileSystem; mutations: string[] } {
   const mutations: string[] = [];
   return {
@@ -133,10 +125,8 @@ describe('R4 boundary shortlist', () => {
         );
       }
 
-      // The decoy is in the list — it does hold the word — but below the
-      // boundary. Dropping it would be a different, less honest claim.
+      // The decoy does hold the word, so it stays in the list, below the boundary.
       assert.ok(paths.includes('src/legacy/invoice-export.ts'));
-      // And the shortlist is a shortlist: the users feature is not in it.
       assert.ok(!paths.some((candidate) => candidate.startsWith('src/users/')));
     } finally {
       await rm(path.dirname(root), { recursive: true, force: true });
@@ -164,8 +154,6 @@ describe('R4 boundary shortlist', () => {
         );
       }
 
-      // The decoy shares the keyword and nothing else: no co-change reason,
-      // which is exactly why it ranks below files with the same keyword score.
       const decoy = shortlist.candidates.find((entry) => entry.path === 'src/legacy/invoice-export.ts');
       assert.ok(decoy !== undefined);
       assert.ok(!decoy.reasons.some((reason) => reason.startsWith('changed with')));
@@ -214,8 +202,6 @@ describe('R4 boundary shortlist', () => {
   it('refuses to answer with the project when a term reaches most of it', async () => {
     const root = await materialize('ts-feature-boundary');
     try {
-      // "src" is in nearly every path here. A term that broad describes the
-      // project, not a boundary inside it, so it contributes nothing.
       const shortlist = await locate({
         git: gitFor(root),
         project: wholeRepositoryProject(),
@@ -259,7 +245,7 @@ describe('R4 boundary shortlist', () => {
       const git = gitFor(root);
       const shortlist = await locate({
         git,
-        project: ProjectConfig.parse({ id: 'api', root: 'services/api', ecosystem: 'python' }),
+        project: ProjectConfig.parse({ id: 'api', root: 'services/api', ecosystem: 'python', shortlist: {} }),
         terms: ['handle'],
         limit: 20,
       });
@@ -292,7 +278,6 @@ describe('R4 boundary shortlist', () => {
         [],
         `locate mutated the filesystem: ${recorder.mutations.join(', ')}`,
       );
-      // And no candidate carries file contents: paths and reasons only.
       for (const candidate of output.candidates) {
         assert.deepEqual(Object.keys(candidate).sort(), ['path', 'reasons', 'score']);
       }
@@ -302,11 +287,7 @@ describe('R4 boundary shortlist', () => {
   });
 
   it('completes well inside a second on this repository', async () => {
-    // Acceptance 3. A generous ceiling: the point is that this is on-demand
-    // git work, not an indexing pass, and a regression into one would not be
-    // subtle. Measured on the AMBICODE repository (Windows 11, git 2.53) when
-    // this was written: 228ms in-process for three terms, and about 410ms for
-    // a real `ambicode locate` invocation including node's own start-up.
+    // A generous ceiling: a regression into an indexing pass would not be subtle.
     const started = Date.now();
     const shortlist = await locate({
       git: gitFor(repositoryRoot),
@@ -334,8 +315,6 @@ describe('R4 terms from requirement text', () => {
     assert.ok(terms.includes('InvoiceService'), terms.join(', '));
     assert.ok(terms.includes('order_total'), terms.join(', '));
     assert.ok(terms.includes('invoice') || terms.includes('Invoice'), terms.join(', '));
-    // Identifier-shaped tokens come first, because a requirement that names
-    // code is naming the boundary.
     assert.ok(terms.indexOf('InvoiceService') < terms.indexOf('negative'));
     for (const boilerplate of ['must', 'should', 'this', 'where', 'than']) {
       assert.ok(!terms.includes(boilerplate), `"${boilerplate}" should not be a search term`);
@@ -365,12 +344,12 @@ describe('R4 terms from requirement text', () => {
       const runtime = await createRuntime({ cwd: root, stdin: { read: async () => envelope } });
       const output = await runLocate(runtime, parseArgs('locate', ['--evidence', '-'], LOCATE_OPTIONS));
 
+      // The configuration init wrote lists source only, so the boundary's test file is not on the list.
       const paths = output.candidates.map((candidate) => candidate.path);
-      for (const boundary of BOUNDARY) {
+      for (const boundary of BOUNDARY.filter((file) => !file.includes('.test.'))) {
         assert.ok(paths.includes(boundary), `${boundary} is missing; got ${paths.join(', ')}`);
       }
-      // Derived terms are a heuristic, and the output says so rather than
-      // presenting them as the caller's own.
+      assert.ok(!paths.includes('tests/invoices.test.ts'), paths.join(', '));
       assert.ok(
         output.limitations.some((limitation) => limitation.includes('derived from the requirement text')),
         output.limitations.join(' | '),
@@ -382,18 +361,8 @@ describe('R4 terms from requirement text', () => {
 });
 
 /**
- * The failure this fixture records happened in the field: a real ticket
- * ("raise the Order/Refund amount limit") produced a ten-candidate
- * shortlist of ten translation files, and the agent fell back to grepping for
- * the constant itself — the exact work the shortlist exists to replace.
- *
- * Two things went wrong, and both are general. The words a requirement uses
- * are the words a translation file holds, and three overlapping mentions
- * outscored a directory named for the feature. And a locale family that an
- * export rewrites as a block co-changes perfectly with itself, which looks
- * like the strongest possible boundary signal and carries no information at
- * all. Meanwhile the code spelled the ticket's name as `order-refund` and
- * `orderRefund`, neither of which a search for "Order/Refund" ever finds.
+ * Translation files hold the ticket's own words and a locale family co-changes
+ * perfectly with itself, while the code spells "Order/Refund" as `order-refund`.
  */
 describe('R4 shortlist against the prose of a ticket', () => {
   it('ranks the code above the translation family that carries the same words', async () => {
@@ -416,8 +385,7 @@ describe('R4 shortlist against the prose of a ticket', () => {
         );
       }
 
-      // Within the shortlist a caller actually receives, not merely somewhere
-      // in a longer list: `prepare` sends ten.
+      // Within the ten `prepare` actually sends, not merely somewhere in a longer list.
       assert.ok(
         shortlist.candidates.slice(0, PREPARE_SHORTLIST_LIMIT).some((candidate) => candidate.path === 'src/features/orders/order-refund/services/order-refund-form.service.ts'),
         `the form service is outside the first ${PREPARE_SHORTLIST_LIMIT} candidates`,
@@ -439,8 +407,6 @@ describe('R4 shortlist against the prose of a ticket', () => {
 
       const target = shortlist.candidates.find((candidate) => candidate.path === 'src/features/orders/order-refund/services/order-refund-form.service.ts');
       assert.ok(target !== undefined, 'the directory spelled `order-refund` was not found');
-      // The reason names the spelling that matched, not the term the caller
-      // typed: a reader has to be able to see why this file is here.
       assert.ok(
         target.reasons.some((reason) => reason.includes('"order-refund", a path spelling of "Order/Refund"')),
         target.reasons.join(' | '),
@@ -471,8 +437,6 @@ describe('R4 shortlist against the prose of a ticket', () => {
         `"2505" reached SVG path data: ${illustration?.reasons.join(' | ') ?? ''}`,
       );
 
-      // The guard is about digits, not about joining: a term that holds a word
-      // still gets its compact spelling.
       const compact = shortlist.candidates.find((candidate) =>
         candidate.reasons.some((reason) => reason.includes('"orderrefund", a compact spelling of "Order/Refund"')),
       );
@@ -496,8 +460,6 @@ describe('R4 shortlist against the prose of a ticket', () => {
         candidate.path.startsWith('src/assets/i18n/'),
       );
       assert.ok(locale !== undefined);
-      // Three mentions, and still worth less than one directory named for the
-      // term. Overlapping terms are not independent evidence.
       assert.equal(locale.reasons.filter((reason) => reason.startsWith('contains')).length, 3);
       assert.ok(locale.score < 5, `three mentions scored ${locale.score}`);
     } finally {
@@ -529,9 +491,6 @@ describe('R4 shortlist against the prose of a ticket', () => {
         shortlist.limitations.join(' | '),
       );
 
-      // And the signal still does the job it exists for: the constants file
-      // carries none of the ticket's words and is found only by moving with
-      // the code that does.
       const constants = shortlist.candidates.find((candidate) => candidate.path === 'src/features/orders/constants/refund-limits.constants.ts');
       assert.ok(constants !== undefined, 'co-change found nothing the terms did not already name');
     } finally {
@@ -541,11 +500,8 @@ describe('R4 shortlist against the prose of a ticket', () => {
 });
 
 /**
- * Nothing in the shortlist reads a language. Files come from `git ls-files`,
- * contents from `git grep -i -F`, paths from globs, and relatedness from the
- * commit history — none of which knows what a `.ts` file is. The spellings
- * are the one place a convention could hide, so this is where it is checked:
- * one name, the five ways five ecosystems write it, five unrelated roots.
+ * Spellings are the one place a language convention could hide, so one name is
+ * checked the five ways five ecosystems write it.
  */
 describe('R4 shortlist across ecosystems and layouts', () => {
   it('finds one name under the spelling each ecosystem uses', async () => {
@@ -572,8 +528,6 @@ describe('R4 shortlist across ecosystems and layouts', () => {
           candidate !== undefined,
           `${file} is missing: ${shortlist.candidates.map((entry) => entry.path).join(', ')}`,
         );
-        // The reason names the spelling that matched, so a reader can see
-        // that the shortlist understood the project's convention.
         assert.ok(
           candidate.reasons.some((reason) =>
             reason.includes(`"${spelling}", a path spelling of "Order/Refund"`),
@@ -588,7 +542,7 @@ describe('R4 shortlist across ecosystems and layouts', () => {
 });
 
 describe('R4 path signal without a glob per file', () => {
-  /** What `pathMatches` computed before, kept here as the reference. */
+  /** The glob-based reference `pathHit` must agree with. */
   function globHit(lowerPath: string, form: string): 'directory' | 'filename' | null {
     if (matchesGlob(lowerPath, `**/*${form}*/**`)) return 'directory';
     return matchesGlob(lowerPath, `**/*${form}*`) ? 'filename' : null;
@@ -603,8 +557,6 @@ describe('R4 path signal without a glob per file', () => {
       'a/bxc/d.ts', 'a/x.env', 'a/é/d.ts', 'a/order-refund/x.ts', 'a/order_refund.py',
     ];
     const paths = [...new Set([...tracked, ...edges])].map((value) => value.toLowerCase());
-    // Every segment word of the corpus is a form, so the fast path is checked
-    // against far more spellings than any one request would try.
     const forms = new Set(['foo', 'src/orders', '.env', 'b+c', 'b.c', 'é', 'order-refund', 'orderrefund', '.ts', 'x']);
     for (const value of paths) {
       for (const word of value.split(/[/._-]/)) if (word.length >= 3) forms.add(word);
@@ -629,5 +581,91 @@ describe('R4 path signal without a glob per file', () => {
     assert.deepEqual(disagreements, []);
     // Equality means nothing unless every answer the glob can give was given.
     for (const [outcome, count] of Object.entries(seen)) assert.ok(count > 0, `no case produced ${outcome}`);
+  });
+});
+
+describe('R4 which files may be listed', () => {
+  const FILES: Record<string, string> = {
+    'src/cart/cart.service.ts': 'export const cart = 1;\n',
+    'src/cart/cart.service.spec.ts': 'cart\n',
+    'src/cart/cart.component.html': '<p>cart</p>\n',
+    'src/cart/cart.component.scss': '.cart {}\n',
+    'src/cart/cart.d.ts': 'declare const cart: 1;\n',
+    'src/cart/cart.vue': '<template>cart</template>\n',
+    'src/cart/__tests__/cart.ts': 'cart\n',
+    'docs/cart.md': 'cart\n',
+    'src/assets/i18n/cart.json': '{"cart": 1}\n',
+  };
+
+  async function shortlistOf(project: Record<string, unknown>): Promise<{ paths: string[]; limitations: string[] }> {
+    const repo = await TempRepo.create();
+    try {
+      for (const [file, body] of Object.entries(FILES)) await repo.write(file, body);
+      for (let index = 0; index < 20; index += 1) await repo.write(`src/other/f${index}.ts`, 'export const other = 1;\n');
+      await repo.commitAll('initial');
+      const found = await locate({
+        git: gitFor(repo.root),
+        project: ProjectConfig.parse({ id: 'app', root: '.', ecosystem: 'typescript', ...project }),
+        terms: ['cart'],
+        limit: 20,
+      });
+      return { paths: found.candidates.map((c) => c.path).sort(), limitations: found.limitations };
+    } finally {
+      await repo.dispose();
+    }
+  }
+
+  it('lists only source files by default, and says how many it left out', async () => {
+    const { paths, limitations } = await shortlistOf({});
+    assert.deepEqual(paths, ['src/cart/cart.service.ts', 'src/cart/cart.vue']);
+    assert.ok(limitations.some((line) => /^7 matching file\(s\) are not listed: .*projects\[\]\.shortlist/.test(line)), limitations.join(' | '));
+  });
+
+  it('follows the include and exclude lists in config.yaml', async () => {
+    const widened = await shortlistOf({ shortlist: { include: ['**/*.ts', '**/*.html'], exclude: ['**/*.spec.ts', '**/*.d.ts', '**/__tests__/**'] } });
+    assert.deepEqual(widened.paths, ['src/cart/cart.component.html', 'src/cart/cart.service.ts']);
+  });
+
+  it('lists everything when both lists are empty', async () => {
+    const { paths, limitations } = await shortlistOf({ shortlist: {} });
+    assert.equal(paths.length, Object.keys(FILES).length);
+    assert.ok(!limitations.some((line) => line.includes('are not listed')));
+  });
+
+  it('has a default for every ecosystem the config accepts', () => {
+    for (const ecosystem of ['typescript', 'python'] as const) {
+      const rules = shortlistRules(ProjectConfig.parse({ id: 'app', root: '.', ecosystem }));
+      assert.ok(rules.include.length > 0 && rules.exclude.length > 0, ecosystem);
+    }
+  });
+});
+
+describe('R4 ranking by how specific a term is', () => {
+  it('ranks the file holding the rare term above files holding the common one', async () => {
+    const repo = await TempRepo.create();
+    try {
+      for (let index = 1; index <= 12; index += 1) {
+        const name = `src/f${String(index).padStart(2, '0')}.ts`;
+        const body = index <= 6 ? 'export const common = 1;\n' : index === 12 ? 'export const rare = 1;\n' : 'export const other = 1;\n';
+        await repo.write(name, body);
+      }
+      await repo.commitAll('initial');
+
+      const shortlist = await locate({ git: gitFor(repo.root), project: wholeRepositoryProject(), terms: ['common', 'rare'], limit: 20 });
+
+      // f01 sorts first on a tie; only the term's reach puts f12 ahead of it.
+      assert.equal(shortlist.candidates[0]?.path, 'src/f12.ts', shortlist.candidates.map((c) => `${c.path}:${c.score}`).join(' '));
+    } finally {
+      await repo.dispose();
+    }
+  });
+});
+
+describe('R4 terms from the words inside an identifier', () => {
+  it('offers the words of a compound identifier beside the identifier', () => {
+    const terms = termsFromRequirements([{ title: '', content: 'OrderRefundService rejects a negative amount' }]);
+
+    assert.ok(terms.includes('OrderRefundService'), terms.join(', '));
+    for (const word of ['order', 'refund']) assert.ok(terms.includes(word), `"${word}" missing from ${terms.join(', ')}`);
   });
 });

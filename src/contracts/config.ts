@@ -2,11 +2,6 @@ import { z } from 'zod';
 import { DEFAULTS } from '../config/defaults.ts';
 import { AdapterId, Ecosystem } from './primitives.ts';
 
-/**
- * `.ambicode/config.yaml`. Unknown fields are errors (doc 05): every object is
- * strict so a typo is reported at its own path rather than silently ignored.
- */
-
 const RelativePath = z
   .string()
   .min(1)
@@ -66,6 +61,16 @@ export const CheckSpec = z.strictObject({
 });
 export type CheckSpec = z.infer<typeof CheckSpec>;
 
+/**
+ * Which files `prepare` and `locate` may put on the shortlist. A file must match `include` (empty
+ * means any) and no `exclude`. Absent, the ecosystem default applies, so an older config keeps working.
+ */
+export const ShortlistConfig = z.strictObject({
+  include: z.array(Glob).default([]),
+  exclude: z.array(Glob).default([]),
+});
+export type ShortlistConfig = z.infer<typeof ShortlistConfig>;
+
 export const ProjectConfig = z.strictObject({
   id: z
     .string()
@@ -75,6 +80,7 @@ export const ProjectConfig = z.strictObject({
   ecosystem: Ecosystem,
   packs: z.array(z.string().min(1)).default([]),
   policyFiles: z.array(RelativePath).default([]),
+  shortlist: ShortlistConfig.optional(),
   commands: z.record(z.string().min(1), CommandEntry).default({}),
   checks: z.record(z.string().min(1), CheckSpec.nullable()).default({}),
 });
@@ -88,11 +94,8 @@ export const ReviewConfig = z.strictObject({
   maxChangedLines: z.number().int().positive(),
   maxContextBytes: z.number().int().positive(),
   /**
-   * Paths this repository never wants reviewed — generated translations, a
-   * committed bundle. Empty by default, and `--exclude` adds to it per run.
-   * The one way past the per-file snapshot ceiling, which no limit can raise:
-   * a single 390 KB generated file otherwise blocks the whole change.
-   * `.default([])` so a config written before this key existed still parses.
+   * The only way past the per-file snapshot ceiling, which no limit raises: one
+   * large generated file would otherwise block the whole change. `--exclude` adds to it.
    */
   excludePaths: z.array(z.string().min(1)).default([]),
 });
@@ -110,19 +113,9 @@ export const PageConfig = z.strictObject({
 });
 
 export const RemoteChecksConfig = z.strictObject({
-  /** Pinned by digest. Null keeps remote executable checks disabled (doc 05). */
   image: z.string().min(1).nullable(),
 });
 
-/**
- * Doc 04 P2.4 correction F: one explicit switch for the packaged edit-time
- * reminder hook. `editReminders: false` disables it entirely for this
- * repository, independent of any pack's own `remindOnEdit` declarations.
- * Defaults to `true` so an existing schema-version-1 config (written before
- * this field existed) receives the documented default without a destructive
- * rewrite — `AmbicodeConfig.parse` fills it in via `.default()` the same way
- * it already does for other additive fields.
- */
 export const AuthoringConfig = z.strictObject({
   editReminders: z.boolean().default(true),
 });
@@ -137,6 +130,12 @@ export const AmbicodeConfig = z.strictObject({
   page: PageConfig,
   requirements: z.strictObject({
     mcpServer: z.string().min(1).nullable(),
+    /**
+     * The language-server plugins every skill must load, one per ecosystem in the repository. When
+     * not empty, a skill that finds no LSP tool stops instead of searching with grep (an
+     * investigate run skipped it and said so afterwards). Absent or empty: no requirement.
+     */
+    lsp: z.array(z.string().min(1)).default([]),
   }),
   projects: z.array(ProjectConfig).min(1),
   remoteChecks: RemoteChecksConfig,
@@ -144,10 +143,6 @@ export const AmbicodeConfig = z.strictObject({
 });
 export type AmbicodeConfig = z.infer<typeof AmbicodeConfig>;
 
-/**
- * Parsed before schema validation so an unsupported future schemaVersion gets an
- * explicit upgrade message instead of a field-by-field mismatch report.
- */
 export const SchemaVersionProbe = z.looseObject({ schemaVersion: z.unknown() });
 
 export const SUPPORTED_SCHEMA_VERSION = 1;

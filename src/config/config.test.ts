@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { SHORTLIST_DEFAULTS } from './defaults.ts';
 import { detectProjects } from './detect.ts';
 import { planInit } from './init.ts';
 import { parseConfig, validateArgv } from './load.ts';
@@ -22,11 +23,10 @@ const MINIMAL = [
   'review: { model: sonnet, timeoutSeconds: 300, maxFindings: 7, maxChangedFiles: 50, maxChangedLines: 2000, maxContextBytes: 524288 }',
   'checks: { timeoutSeconds: 120, maxSelectedTestFiles: 20 }',
   'page: { idleTimeoutSeconds: 1800, port: 45831 }',
-  'requirements: { mcpServer: null }',
+  'requirements: { mcpServer: null, lsp: [] }',
   'remoteChecks: { image: null }',
 ].join('\n');
 
-/** A config written before `page.port` existed. */
 const BEFORE_PORT = MINIMAL.replace(', port: 45831 }', ' }');
 
 function withProjects(body: string): string {
@@ -111,7 +111,6 @@ test('U02 a repository path seen from a project root, the one definition every c
   assert.equal(toProjectRelative('apps/web', 'apps/web'), '');
   assert.equal(toProjectRelative('apps/web', 'apps/website/a.ts'), null);
   assert.equal(toProjectRelative('apps/web', 'services/api/a.ts'), null);
-  // The path is normalized; the root is the caller's, already normalized.
   assert.equal(toProjectRelative('apps/web', './apps/web/src/../lib/a.ts'), 'lib/a.ts');
   assert.equal(toProjectRelative('apps/web', 'apps/web/'), '');
 });
@@ -162,12 +161,10 @@ test('U01 init writes null commands with notices, and a second run preserves use
 
   assert.equal(first.created, true);
   assert.ok(first.yaml !== null);
-  // eslint is declared but not installed, so the command is null with a notice.
   assert.ok(first.notices.some((notice) => notice.includes('declared in package.json but not installed')));
   assert.equal(first.config.projects[0]?.commands['lint'], null);
   assert.equal(first.config.baseline, '');
 
-  // Write it, edit it by hand, then re-run.
   await mkdir(path.join(directory, '.ambicode'), { recursive: true });
   const edited = first.yaml.replace(
     'lint: null',
@@ -368,7 +365,6 @@ test('re-init enables the framework packs an existing project lacks, keeping the
     baselineNotice: 'x',
   });
 
-  // The user's own list first, then only what was missing, in the detected order.
   assert.deepEqual(plan.config.projects[0]?.packs, [
     'builtin/common-quality',
     'builtin/angular-style',
@@ -385,8 +381,7 @@ test('re-init enables the framework packs an existing project lacks, keeping the
     'a removed common pack stays the user\'s choice',
   );
   assert.ok(!plan.notices.some((notice) => notice.includes('not enabled')), plan.notices.join('\n'));
-  // Written in place: the flow-style list the user wrote is extended, not
-  // replaced. Whitespace collapsed, because yaml wraps a long flow list.
+  // Whitespace collapsed because yaml wraps a long flow list.
   assert.ok(plan.yaml !== null);
   assert.match(
     plan.yaml.replace(/\s+/g, ' '),
@@ -410,6 +405,7 @@ test('re-init leaves a project that already has every framework pack untouched',
         '    root: .',
         '    ecosystem: typescript',
         `    packs: [builtin/common-quality, builtin/common-checks, ${ANGULAR_PACKS.join(', ')}]`,
+        '    shortlist: { include: ["**/*.ts"], exclude: [] }',
         '    commands: { lint: null, unit: null, e2e: null }',
         '    checks: { lint: null, unit: null, e2e: null }',
         'authoring: { editReminders: true }',
@@ -447,7 +443,6 @@ test('P2.4 correction F: fresh init writes the documented authoring.editReminder
 test('P2.4 correction F: re-init adds the missing authoring section to a pre-existing schema-version-1 config, without touching anything else', async (t) => {
   const directory = await sandbox(t);
   await mkdir(path.join(directory, '.ambicode'), { recursive: true });
-  // A config written before "authoring" existed: no such key at all.
   await writeFile(
     path.join(directory, '.ambicode', 'config.yaml'),
     withProjects(
@@ -500,6 +495,106 @@ test('re-init adds page.port to an existing config, and never overwrites one alr
   const kept = await planInit(options);
   assert.ok(!kept.changes.some((change) => change.includes('page.port')));
   assert.equal(kept.config.page.port, 0);
+});
+
+test('fresh init writes the shortlist the project type calls for, visibly', async (t) => {
+  const directory = await sandbox(t);
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'x' }), 'utf8');
+  const plan = await planInit({
+    fs: nodeFileSystem,
+    repositoryRoot: directory,
+    detected: await detectProjects(nodeFileSystem, directory),
+    baseline: '',
+    baselineNotice: 'x',
+  });
+  assert.match(plan.yaml ?? '', /shortlist:\s*\n\s*include:/);
+  assert.deepEqual(plan.config.projects[0]?.shortlist, {
+    include: [...SHORTLIST_DEFAULTS.typescript.include],
+    exclude: [...SHORTLIST_DEFAULTS.typescript.exclude],
+  });
+});
+
+test('re-init adds the shortlist to a project without one, and never rewrites one already set', async (t) => {
+  const directory = await sandbox(t);
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'x' }), 'utf8');
+  await mkdir(path.join(directory, '.ambicode'), { recursive: true });
+  const configPath = path.join(directory, '.ambicode', 'config.yaml');
+  const project = (extra: string) =>
+    withProjects(
+      `  - id: app\n    root: .\n    ecosystem: typescript\n    packs: []\n${extra}    commands: { lint: null, unit: null, e2e: null }\n    checks: { lint: null, unit: null, e2e: null }\nauthoring: { editReminders: true }`,
+    );
+  const options = async () => ({
+    fs: nodeFileSystem,
+    repositoryRoot: directory,
+    detected: await detectProjects(nodeFileSystem, directory),
+    baseline: '',
+    baselineNotice: 'x',
+  });
+
+  await writeFile(configPath, project(''), 'utf8');
+  const added = await planInit(await options());
+  assert.ok(added.changes.some((change) => change.startsWith('Added "shortlist" for project "app"')), added.changes.join('\n'));
+  assert.deepEqual(added.config.projects[0]?.shortlist?.include, [...SHORTLIST_DEFAULTS.typescript.include]);
+
+  await writeFile(configPath, project('    shortlist: { include: ["**/*.html"], exclude: [] }\n'), 'utf8');
+  const kept = await planInit(await options());
+  assert.ok(!kept.changes.some((change) => change.includes('shortlist')));
+  assert.deepEqual(kept.config.projects[0]?.shortlist?.include, ['**/*.html']);
+});
+
+test('fresh init requires the language server of the first project, and says how to turn that off', async (t) => {
+  const directory = await sandbox(t);
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'x' }), 'utf8');
+  const plan = await planInit({
+    fs: nodeFileSystem,
+    repositoryRoot: directory,
+    detected: await detectProjects(nodeFileSystem, directory),
+    baseline: '',
+    baselineNotice: 'x',
+  });
+  assert.deepEqual(plan.config.requirements.lsp, ['typescript-lsp@claude-plugins-official']);
+  assert.match(plan.yaml ?? '', /requirements:\s*\n\s*mcpServer: null\s*\n\s*lsp:\s*\n\s*- typescript-lsp@claude-plugins-official/);
+  assert.ok(plan.notices.some((notice) => notice.includes('requirements.lsp') && notice.includes('[]')), plan.notices.join('\n'));
+});
+
+test('init requires one language server per ecosystem the repository holds', async (t) => {
+  const directory = await sandbox(t);
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'web' }), 'utf8');
+  await mkdir(path.join(directory, 'services', 'api'), { recursive: true });
+  await writeFile(path.join(directory, 'services', 'api', 'pyproject.toml'), '[project]\nname = "api"\n', 'utf8');
+  const plan = await planInit({
+    fs: nodeFileSystem,
+    repositoryRoot: directory,
+    detected: await detectProjects(nodeFileSystem, directory),
+    baseline: '',
+    baselineNotice: 'x',
+  });
+  assert.deepEqual([...plan.config.requirements.lsp].sort(), ['pyright-lsp@claude-plugins-official', 'typescript-lsp@claude-plugins-official']);
+});
+
+test('re-init adds requirements.lsp to a config without it, and never rewrites a value set, empty included', async (t) => {
+  const directory = await sandbox(t);
+  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: 'x' }), 'utf8');
+  await mkdir(path.join(directory, '.ambicode'), { recursive: true });
+  const configPath = path.join(directory, '.ambicode', 'config.yaml');
+  const body = '  - { id: app, root: ".", ecosystem: typescript, packs: [], commands: {}, checks: {}, shortlist: {} }\nauthoring: { editReminders: true }';
+  const options = async () => ({
+    fs: nodeFileSystem,
+    repositoryRoot: directory,
+    detected: await detectProjects(nodeFileSystem, directory),
+    baseline: '',
+    baselineNotice: 'x',
+  });
+
+  await writeFile(configPath, withProjects(body).replace(', lsp: []', ''), 'utf8');
+  const added = await planInit(await options());
+  assert.ok(added.changes.some((change) => change.startsWith('Added "requirements.lsp: [typescript-lsp@claude-plugins-official]"')), added.changes.join('\n'));
+  assert.deepEqual(added.config.requirements.lsp, ['typescript-lsp@claude-plugins-official']);
+
+  await writeFile(configPath, withProjects(body), 'utf8');
+  const kept = await planInit(await options());
+  assert.ok(!kept.changes.some((change) => change.includes('requirements.lsp')), kept.changes.join('\n'));
+  assert.deepEqual(kept.config.requirements.lsp, []);
 });
 
 test('P2.4 correction F: re-init never overwrites an explicit authoring.editReminders: false', async (t) => {

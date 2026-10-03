@@ -1,7 +1,9 @@
 ---
 name: rules
-description: Turn a team's existing written rules — CLAUDE.md, CONTRIBUTING.md, docs, .cursor/rules, a Confluence page — into scoped AMBICODE YAML policy packs, once, at setup. Use when the user asks to migrate, import, or onboard their coding rules or conventions into AMBICODE, when init reports rule-source candidates, or when the team's rules have changed and the packs must follow. Never runs on a task, plan, investigation, or review path; it writes only .ambicode/policies/*.yaml and .ambicode/config.yaml, runs no project command, and commits nothing.
+description: "Turn a team's existing written rules — CLAUDE.md, CONTRIBUTING.md, docs, .cursor/rules, a Confluence page — into scoped AMBICODE YAML policy packs, once, at setup. Use when the user asks to migrate, import, or onboard their coding rules or conventions into AMBICODE, when init reports rule-source candidates, or when the team's rules have changed."
 argument-hint: <rule-source-paths-or-jira/confluence-url>...
+disable-model-invocation: true
+allowed-tools: Read, Grep, Glob, Write(.ambicode/policies/**), Edit(.ambicode/config.yaml), Bash(node *ambicode.mjs*)
 ---
 
 # Migrate written rules into scoped policy packs
@@ -109,30 +111,10 @@ rules:
       explanation: Judged from the changed component and the services in the snapshot.
 ```
 
-Field by field:
-
-- **`id`** — kebab-case and unique across every pack the project enables. A
-  collision with a built-in is an error unless you mean to replace it wholesale
-  with `replaces: builtin/<id>`.
-- **`authority`** — `team` for a rule the team states as a requirement;
-  `observed` for a convention you inferred from the code. The distinction is
-  defined in `${CLAUDE_PLUGIN_ROOT}/prompts/shared-operating-contract.md` and
-  the reviewer acts on it: an `observed` rule is never reported as a violation
-  on the strength of the label alone, a `team` rule is. Getting this wrong
-  changes review output. **When in doubt, `observed` — and say so.**
-- **`appliesTo`** — the verified globs from step 3.
-- **`activities`** — which of `review`, `task`, `plan`, `investigate` the rule
-  is content for. How code should be written is `review` and `task`; how work
-  is planned is `plan`.
-- **`category`** — `code-style`, `architecture`, `correctness`, `security`, or
-  `workflow`.
-- **`check.kind`** — `reviewer` when a model must judge it, `command` when one
-  of the project's **already declared** commands proves it (an undeclared
-  command id makes the pack an error), `none` when nothing verifies it. All
-  three need an `explanation`.
-- **`remindOnEdit`** — only on a path-scoped pack. It is rejected on a pack
-  whose `appliesTo` includes `**/*`, because such a reminder would fire on
-  every edit anywhere.
+Field by field, the reference is
+`${CLAUDE_PLUGIN_ROOT}/skills/rules/references/pack-format.md` — read it
+before drafting. The field that changes review output is `authority`
+(`team` vs `observed`): **when in doubt, `observed` — and say so.**
 
 ### 5. Record where each rule came from
 
@@ -157,11 +139,26 @@ reports and run it again. **Do not proceed to step 7 until it is clean.**
 A warning is not a blocker but is usually a real problem:
 `pack-glob-matches-nothing` means the rule you just wrote will never apply.
 
-### 7. Wire the packs in
+### 7. Show the disposition table and ask about the drops
 
-Add each file to the right project's `policyFiles` in `.ambicode/config.yaml`,
-preserving everything else in that file — its comments, its formatting, and
-every value the user has set. Use the `yaml` package's document editing API if
+Present every rule from every source and what became of it. Model it on
+`docs/rule-migration.md`, the same table for the built-in packs:
+
+| Source rule | Disposition |
+|---|---|
+| `CLAUDE.md` "Components must not call HTTP" | `team-components/no-transport-in-components`, `authority: team` |
+| `CLAUDE.md` "Use meaningful names" | Dropped — `builtin/common-quality/naming` already covers it |
+| `CLAUDE.md` "All interfaces start with I" | **Not migrated — needs your decision.** A project-policy choice, not a defect |
+| `docs/api.md` "Use `res.status().json()`" | Dropped — names a framework API AMBICODE cannot version-check |
+
+Then **ask the user to confirm the table.** Nothing is live yet, so a no
+costs nothing: change the packs and show it again.
+
+### 8. Wire the packs in
+
+Only after the user confirms. Add each file to the right project's
+`policyFiles` in `.ambicode/config.yaml`, preserving everything else in that
+file — its comments, its formatting, and every value the user has set. Use the `yaml` package's document editing API if
 you edit programmatically. Never splice YAML with a regex or rewrite the file
 from a parsed object.
 
@@ -176,21 +173,7 @@ projects:
 
 Then run `ambicode policy --project <id> <path>` on a path the pack should
 cover and on one it should not, and confirm the rules appear only in the first.
-
-### 8. Show the disposition table and ask about the drops
-
-Present every rule from every source and what became of it. Model it on
-`docs/rule-migration.md`, the same table for the built-in packs:
-
-| Source rule | Disposition |
-|---|---|
-| `CLAUDE.md` "Components must not call HTTP" | `team-components/no-transport-in-components`, `authority: team` |
-| `CLAUDE.md` "Use meaningful names" | Dropped — `builtin/common-quality/naming` already covers it |
-| `CLAUDE.md` "All interfaces start with I" | **Not migrated — needs your decision.** A project-policy choice, not a defect |
-| `docs/api.md` "Use `res.status().json()`" | Dropped — names a framework API AMBICODE cannot version-check |
-
-Then **ask the user to confirm the drops and the deferred decisions.** The table
-is not a report of a finished job; it is the last review gate.
+To undo, remove those `policyFiles` entries; the pack files can stay.
 
 ## Rules this skill follows
 
@@ -233,7 +216,7 @@ it.
   resolve policy from YAML packs only, and that must stay true.
 - No pack is enabled by existing on disk. It applies only once a project's
   `policyFiles` names it.
-- No auto-migration. Every drop and deferred rule is confirmed by the user.
+- No auto-migration. The user confirms every drop and deferred rule.
 - No change to the pack schema, the resolver, precedence, or provenance. If a
   rule genuinely cannot be expressed in the format, say so rather than
   approximating it.

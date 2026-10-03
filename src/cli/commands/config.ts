@@ -1,6 +1,7 @@
 import { MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_TOTAL_BYTES } from '../../config/defaults.ts';
 import type { AmbicodeConfig } from '../../contracts/config.ts';
 import { openWorkspace, type Runtime } from '../../composition/root.ts';
+import { shortlistRules } from '../../code-intelligence/locate.ts';
 import { navigationFor, type NavigationGuidance } from '../../code-intelligence/navigation.ts';
 
 export const CONFIG_OPTIONS = { flags: ['json'] } as const;
@@ -13,7 +14,6 @@ export interface ConfigOutput {
   review: AmbicodeConfig['review'];
   checks: AmbicodeConfig['checks'];
   page: AmbicodeConfig['page'];
-  /** The MCP server requirement retrieval is bound to, or null when unbound. */
   requirements: AmbicodeConfig['requirements'];
   /** Limits that are not written into the file, so nobody has to guess them. */
   internalLimits: { snapshotFileBytes: number; snapshotTotalBytes: number };
@@ -25,10 +25,10 @@ export interface ConfigOutput {
     commands: { id: string; argv: string[] | null }[];
     checks: { id: string; command: string | null; adapter: string | null; selector: string }[];
     navigation: NavigationGuidance;
+    shortlist: { include: string[]; exclude: string[] };
   }[];
 }
 
-/** The effective values, so a guide never has to repeat a number (doc 05). */
 export async function runConfig(runtime: Runtime): Promise<ConfigOutput> {
   const workspace = await openWorkspace(runtime);
   const config = workspace.config;
@@ -51,6 +51,7 @@ export async function runConfig(runtime: Runtime): Promise<ConfigOutput> {
       root: project.root,
       ecosystem: project.ecosystem,
       navigation: navigationFor(project.ecosystem),
+      shortlist: shortlistRules(project),
       packs: project.packs,
       commands: Object.entries(project.commands)
         .map(([id, command]) => ({ id, argv: command?.argv ?? null }))
@@ -92,6 +93,7 @@ export function renderConfig(output: ConfigOutput): string {
     '',
     'requirements',
     `  mcpServer           ${output.requirements.mcpServer ?? 'null (unbound — requirement-based review needs a bound server)'}`,
+    `  lsp                 ${output.requirements.lsp.length === 0 ? '[] (not required — a skill may search with grep when no LSP tool loads)' : output.requirements.lsp.join(', ')}`,
   ];
 
   for (const project of output.projects) {
@@ -99,6 +101,8 @@ export function renderConfig(output: ConfigOutput): string {
     lines.push(`  packs: ${project.packs.join(', ') || '(none)'}`);
     lines.push(`  code intelligence: ${project.navigation.plugin} (server: ${project.navigation.serverCommand})`);
     lines.push(`    setup: ${project.navigation.setupCommands.join(' ; ')}`);
+    lines.push(`  shortlist include: ${project.shortlist.include.join(' ') || '(any)'}`);
+    lines.push(`  shortlist exclude: ${project.shortlist.exclude.join(' ') || '(none)'}`);
     for (const command of project.commands) {
       lines.push(`  command ${command.id}: ${command.argv === null ? 'null (intentionally unavailable)' : command.argv.join(' ')}`);
     }
