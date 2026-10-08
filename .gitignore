@@ -2,6 +2,7 @@
 *.tsbuildinfo
 /scripts/*
 /dist/
+/vendor/
 /coverage/
 .cache/
 .tmp/
@@ -15,13 +16,15 @@ __pycache__/
 .venv/
 *.py[cod]
 
-/.ambicode/reviews/
-/.ambicode/notes/
-/evals/evals-core/*/*
-/evals/**/results/
+/evals/outputs
+/eval-replay/
+/benchmarks
+/evals/reports
 /eval-results.json
+/evals/python/
+/evals/FE-angular/
+/evals/BE-express/
 
-/plan/
 /research/
 /review/
 
@@ -35,7 +38,12 @@ Thumbs.db
 .ambicode
 archive
 
+gym/planing/abstract
+gym/planing/new-architecture/implementation-reports
+
+.ambicode/*
+.ambicode/index/
+.ambicode/metrics.jsonl
+.ambicode/reviews/
 .ambicode/task/
-benchmarks
-gym/planing/abstract/01-what-makers-do.md
-gym/planing/abstract/02-approaches-for-llm.md
+.ambicode/notes/

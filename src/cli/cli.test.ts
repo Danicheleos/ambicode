@@ -1,16 +1,24 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-import { parseArgs, type OptionSpec } from './args.ts';
-import { BUNDLE_OPTIONS } from './commands/bundle.ts';
-import { CONFIG_OPTIONS } from './commands/config.ts';
-import { INIT_OPTIONS } from './commands/init.ts';
-import { LOCATE_OPTIONS } from './commands/locate.ts';
-import { POLICY_OPTIONS } from './commands/policy.ts';
-import { POLICY_CHECK_OPTIONS } from './commands/policy-check.ts';
-import { PREPARE_OPTIONS } from './commands/prepare.ts';
-import { REVIEW_OPTIONS } from './commands/review.ts';
+import { parseArgs } from '#util/args';
+import { PREPARE_DEPRECATED, prepareAsRouteStart } from './commands/prepare/prepare.ts';
 import { SPECS as COMMAND_SPECS, USAGE } from './main.ts';
-import { isAmbicodeError } from '../util/errors.ts';
+import { runIndex, INDEX_OPTIONS, RELATES_OPTIONS } from './commands/search/search.ts';
+import { CONFIG, routeFixture } from '#testing/fixtures/route-fixture';
+import { isAmbicodeError } from '#util/errors';
+import { PREPARE_OPTIONS } from '#types/cli';
+import type { OptionSpec } from './types/cli.ts';
+import { BUNDLE_OPTIONS } from './commands/review/bundle.ts';
+import { CONFIG_OPTIONS } from './commands/config/config.ts';
+import { INIT_OPTIONS } from './commands/config/init.ts';
+import { LOCATE_OPTIONS } from './commands/search/locate.ts';
+import { POLICY_OPTIONS } from './commands/policy/policy.ts';
+import { POLICY_CHECK_OPTIONS } from './commands/policy/policy-check.ts';
+import { REVIEW_OPTIONS } from './commands/review/review.ts';
 
 const SPECS: Record<string, OptionSpec> = {
   init: INIT_OPTIONS,
@@ -35,7 +43,7 @@ function documentedOptions(): Map<string, string[]> {
   let current: string | null = null;
   for (const line of USAGE.split('\n')) {
     if (line === GLOBAL) documented.set((current = GLOBAL), []);
-    const command = /^  ([a-z]+(?: check| save)?)(?: |$)/.exec(line);
+    const command = /^  ([a-z]+(?: check| save| promote| list| start| next| status| stop| template| normalize| acs| build| discover| apply| revert| run)?)(?: |$)/.exec(line);
     if (command !== null) {
       current = command[1] ?? null;
       if (current !== null) documented.set(current, []);
@@ -210,5 +218,87 @@ describe('U27 command line arguments', () => {
       process.stderr.write = stderr;
     }
     assert.match(text, /Unknown command "nope"/);
+  });
+});
+
+describe('03-T6 prepare is a deprecated adapter for investigate', () => {
+  it('translates the request, paths, requirement and project, and ignores --evidence with a notice', () => {
+    const args = parseArgs('prepare', ['--activity', 'investigate', '--task-open', 'how does the cart work', 'src/cart.ts', '--requirement', 'https://x.atlassian.net/browse/ORD-1', '--project', 'app', '--evidence', '-'], PREPARE_OPTIONS);
+    const { argv, notices } = prepareAsRouteStart(args);
+    assert.deepEqual(argv, ['investigate', 'how does the cart work src/cart.ts', '--requirement', 'https://x.atlassian.net/browse/ORD-1', '--project', 'app']);
+    assert.equal(notices[0], PREPARE_DEPRECATED);
+    assert.match(notices[1] ?? '', /--evidence is ignored/);
+  });
+
+  it('joins the --term values when there is no --task-open, and documents the translation in USAGE', () => {
+    const { argv } = prepareAsRouteStart(parseArgs('prepare', ['--activity', 'investigate', '--term', 'cart', '--term', 'checkout'], PREPARE_OPTIONS));
+    assert.deepEqual(argv, ['investigate', 'cart checkout']);
+    assert.match(USAGE, /--activity investigate is deprecated: it runs\s+route start investigate/);
+  });
+});
+
+describe('05 search commands', () => {
+  it('05-R3/05-B1: relates, index build and index status are registered and take --json', () => {
+    for (const command of ['relates', 'index build', 'index status']) assert.ok((COMMAND_SPECS[command]?.flags ?? []).includes('json'), command);
+    assert.ok(COMMAND_SPECS['relates']!.flags!.includes('show'));
+    assert.equal(COMMAND_SPECS['index build'], INDEX_OPTIONS);
+    assert.equal(COMMAND_SPECS['relates'], RELATES_OPTIONS);
+    for (const line of ['relates <path>', 'index build', 'index status']) assert.ok(USAGE.includes(line), line);
+  });
+
+  it('05-B1/05-B3: with search.index none, index build prints "index: none — nothing to build" and status says none', async () => {
+    const fx = await routeFixture({ routes: {} });
+    try {
+      const build = await runIndex(fx.runtime, parseArgs('index build', ['--json'], INDEX_OPTIONS), 'build');
+      assert.equal(build.text, 'index: none — nothing to build');
+      assert.equal((build.data as { state: string }).state, 'none');
+      const status = await runIndex(fx.runtime, parseArgs('index status', [], INDEX_OPTIONS), 'status');
+      assert.deepEqual([status.text, (status.data as { fresh: boolean }).fresh], ['index: none', false]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('05-B1/05-A3: with codeindex configured and no binary, status is error and build is refused as index-unavailable', async () => {
+    const fx = await routeFixture({ routes: {}, config: CONFIG.replace('projects:', 'search: { index: codeindex }\nprojects:') });
+    try {
+      const runtime = { ...fx.runtime, env: { PATH: '' } };
+      const status = await runIndex(runtime, parseArgs('index status', [], INDEX_OPTIONS), 'status');
+      assert.equal(status.text, 'index: error (codeindex not found (node_modules/.bin or PATH))');
+      await assert.rejects(runIndex(runtime, parseArgs('index build', [], INDEX_OPTIONS), 'build'), (error: Error & { code?: string }) => error.code === 'index-unavailable');
+    } finally {
+      await fx.dispose();
+    }
+  });
+});
+
+describe('a --task command runs in the task\'s repository', () => {
+  const MAIN = path.join(import.meta.dirname, 'main.ts');
+  const git = (cwd: string, ...argv: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...argv], { cwd });
+
+  it('reads the task repository\'s files from a shell started above it, inside another work tree', async () => {
+    const session = await mkdtemp(path.join(tmpdir(), 'ambicode-task-cwd-'));
+    try {
+      const repo = path.join(session, 'repo');
+      git(session, 'init', '-q');
+      await mkdir(path.join(repo, '.ambicode', 'task', 't'), { recursive: true });
+      git(repo, 'init', '-q');
+      await writeFile(path.join(repo, '.ambicode', 'config.yaml'), 'schemaVersion: 1\n');
+      await writeFile(path.join(repo, '.ambicode', 'task', 't', 'ledger.jsonl'), '');
+      await mkdir(path.join(repo, 'src'));
+      await writeFile(path.join(repo, 'src', 'a.ts'), 'export const a = 1;\n');
+      git(repo, 'add', 'src/a.ts');
+      git(repo, 'commit', '-q', '-m', 'base');
+
+      const run = (cwd: string) => spawnSync(process.execPath, [MAIN, 'read', '--task', 't', 'src/a.ts'], { cwd, encoding: 'utf8' });
+      const above = run(session);
+      assert.equal(above.status, 0, above.stderr);
+      assert.match(above.stdout, /export const a = 1;/);
+      const inside = run(path.join(repo, 'src'));
+      assert.equal(inside.status, 0, inside.stderr);
+      assert.match(inside.stdout, /== src\/a\.ts/);
+    } finally {
+      await rm(session, { recursive: true, force: true });
+    }
   });
 });

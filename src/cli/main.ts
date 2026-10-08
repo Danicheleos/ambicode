@@ -1,25 +1,57 @@
 import { realpathSync } from 'node:fs';
-import { createRuntime } from '../composition/root.ts';
-import { AmbicodeError, isAmbicodeError } from '../util/errors.ts';
-import { formatJsonOutput, type JsonFormat } from '../util/json-output.ts';
-import { parseArgs, type OptionSpec, type ParsedArgs } from './args.ts';
-import { BUNDLE_OPTIONS, renderBundle, runBundle } from './commands/bundle.ts';
-import { CONFIG_OPTIONS, renderConfig, runConfig } from './commands/config.ts';
-import { INIT_OPTIONS, renderInit, runInit } from './commands/init.ts';
-import { LOCATE_OPTIONS, renderLocate, runLocate } from './commands/locate.ts';
-import { NOTE_SAVE_OPTIONS, renderNoteSave, runNoteSave } from './commands/note.ts';
-import { POLICY_OPTIONS, renderPolicy, runPolicy } from './commands/policy.ts';
-import { POLICY_CHECK_OPTIONS, renderPolicyCheck, runPolicyCheck } from './commands/policy-check.ts';
-import { PREPARE_OPTIONS, renderPrepare, runPrepare } from './commands/prepare.ts';
-import { REVIEW_OPTIONS, renderReview, runReview } from './commands/review.ts';
-import type { ViewOutput } from './commands/view.ts';
-import { VIEW_OPTIONS } from './view-options.ts';
-import { validateTargetArgs } from './target-option.ts';
+import { createRuntime } from '#composition/root';
+import { RecordingProcessRunner } from '#platform/ports/recording-process-runner';
+import { logInvocation, type Invocation } from './command-log.ts';
+import { AmbicodeError, isAmbicodeError } from '#util/errors';
+import { formatJsonOutput } from '#util/json-output';
+import { parseArgs } from '#util/args';
+import { taskWorkingDirectory } from '#modules/evidence/task/task-dir';
+import { bundleCommand } from './commands/review/bundle.ts';
+import { configCommand } from './commands/config/config.ts';
+import { initCommand } from './commands/config/init.ts';
+import { doctorCommand } from './commands/config/doctor.ts';
+import { rulesApplyCommand, rulesDiscoverCommand, rulesRevertCommand } from './commands/policy/rules.ts';
+import { locateCommand } from './commands/search/locate.ts';
+import { checkCommand } from './commands/checks/check.ts';
+import { formatCommand } from './commands/checks/format.ts';
+import { noteListCommand, notePromoteCommand, noteSaveCommand } from './commands/route/note.ts';
+import { planCheckCommand } from './commands/workers/plan-check.ts';
+import { policyCommand } from './commands/policy/policy.ts';
+import { policyCheckCommand } from './commands/policy/policy-check.ts';
+import { prepareCommand } from './commands/prepare/prepare.ts';
+import { reportCommand } from './commands/route/report.ts';
+import { findCommand, indexBuildCommand, indexStatusCommand, mapCommand, readCommand, refsCommand, relatesCommand } from './commands/search/search.ts';
+import { requirementsAcsCommand, requirementsNormalizeCommand, requirementsTemplateCommand } from './commands/requirements/requirements.ts';
+import { routeNextCommand, routeStartCommand, routeStatusCommand, routeStopCommand } from './commands/route/route.ts';
+import { reviewCommand } from './commands/review/review.ts';
+import { workerRunCommand } from './commands/workers/worker.ts';
+import type { Runtime } from '#types/composition';
+import { MAX_HOOK_INPUT_BYTES } from '#types/hook';
+import type { CliCommand, OptionSpec, ParsedArgs, Rendered, ViewOutput } from './types/cli.ts';
+import { VIEW_OPTIONS } from './types/options.ts';
 
 export const USAGE = `ambicode <command> [options]
 
-  init                    Detect projects and write .ambicode/config.yaml.
-                            --dry-run    Report what would change, write nothing.
+  init                    Propose .ambicode/config.yaml: detected projects, commands,
+                          packs, ignore lines, search layers. Writes nothing.
+                            --task <slug>  --dry-run  --refresh-profile
+                            --apply --task <slug>  --set <key>=<value> (repeatable)
+                                write config v3 and the ignore lines the user
+                                accepted at the init question, then run doctor.
+                                Only inside the init route, with the user's own
+                                answer.
+
+  doctor                  Check that every configured command starts (its version
+                          probe, through the command policy). Writes nothing.
+                            --project <id>
+
+  rules discover [sources…]
+                          List rule-source candidates for /ambicode:rules.
+                            --project <id>  look under that project's root only
+  rules apply             Make the drafts the user accepted live packs.
+                            --task <slug>  --project <id>
+  rules revert <pack-id>  Unwire a live pack and move it back to the drafts.
+                            --project <id>
 
   config                  Print the effective configuration, including limits
                           that are not stored in the file.
@@ -28,6 +60,9 @@ export const USAGE = `ambicode <command> [options]
                             --project <id>
                             --activity <review|task|plan|investigate>
                             --rule <pack/rule>   repeatable: print only those rules
+                            --stage <before-work|before-report>  the text a route
+                                                 delivers at that stage; --show
+                                                 prints it without the byte cap
 
   policy check <file...>  Validate candidate policy pack files that are not yet
                           referenced from .ambicode/config.yaml: the schema, the
@@ -39,6 +74,11 @@ export const USAGE = `ambicode <command> [options]
                                                   are judged against. Required
                                                   when more than one project is
                                                   configured.
+                            --drafts [--task <slug>]  check the drafts under
+                                                  .ambicode/policies/drafts/ and
+                                                  their source quotes; with
+                                                  --task, record the result in
+                                                  the rules route.
                           To resolve policy for a path literally named "check",
                           write "policy -- check".
 
@@ -47,7 +87,109 @@ export const USAGE = `ambicode <command> [options]
                           and adds the label; skills do not write that directory.
                             --task <slug>         The task directory (a requirement id
                                                   or a short kebab of the request).
-                            --kind <kind>         investigation | plan | notes
+                            --kind <kind>         investigation | plan-draft | notes
+                            --from <path>         plan-draft only: read the body from
+                                                  steps/plan-body.md of this task
+                                                  instead of standard input.
+                            --iteration <n>       notes only: record that iteration
+                                                  n is done, in the file's first line.
+
+  note promote            Turn the plan draft the user accepted into the plan.
+                          Nothing is promoted on the model's own say-so.
+                            --task <slug>
+
+  note list               List the notes of a task: kind, path, time, heading,
+                          iteration and promotion.
+                            --task <slug>
+
+  check <projectId>/<checkId>
+                          Run one configured check on the named files and record
+                          it, with the runner's summary and whether it proves the
+                          phase (red: a test failed; green: exit 0, tests ran).
+                            --task <slug>  --only <file> (repeatable)  --phase red|green
+                            --approve <key> | --decline <key>
+
+  format [paths…]         Run each project's format command on the files this
+                          task touched (narrowed to paths) and record it.
+                            --task <slug>
+
+  plan check              Save steps/plan-body.md as a plan draft, then check it by
+                          code: anchors, acceptance units, new names already
+                          declared. Exits 0 when the check ran, pass or fail.
+                            --task <slug>
+                            --from steps/plan-body.md   else the plan on standard input
+
+  worker run <id>         Run the worker defined in the plugin's workers/<id>.yaml
+                          and keep its JSON output as an artifact of the task.
+                            --task <slug>
+
+  route start <skill> [request…]
+                          Start a skill's route. The first step is printed.
+                            --task <slug>  --headless  --project <id>
+                            --plan <file> | --from-draft <file>   task: the plan
+                                                       (or draft) to implement
+                            --answer <gate>=<option>   repeatable
+                            --requirement <url>        repeatable
+                            --fresh | --adopt          restart or take over a route
+                            --branch --base <ref> | --mr <url>   review only: the target
+
+  route next              End the current step and print the next one.
+                            --task <slug>
+                            --answer <gate>=<option>   a non-acting option
+                            --default <gate>   --revise <stepId>
+                            --conflict "<summary>" --sources A,B
+                            --project <id>   --show <payload>
+
+  route status            Where each open route on the task stands. Read-only.
+                            --task <slug>
+
+  route stop              End the route: blocked | human | inconclusive | budget.
+                            --task <slug>  --reason <r>  --detail <text>
+
+  map [paths...]          Files, symbols and spans a request touches, built by
+                          the layers in search.layers, at most 6 KiB. Recorded.
+                            --task <slug>  --project <id>  --mode <prompt|context>
+                            --term <t>   --symbol <s>   repeatable   --show
+                            --layers   always refused: edit search.layers in the config
+
+  refs <name...>          Lines using each whole word (git grep -w); a name
+                          declared in several files is flagged. At most 4 KiB.
+                            --task <slug>  --project <id>  --show
+
+  find <name>             Declarations of a name. At most 4 KiB.
+                            --task <slug>  --project <id>  --kind <k>
+
+  relates <path>          Imports and importers of a file: from the index, else
+                          files naming its basename. At most 4 KiB. Recorded.
+                            --task <slug>  --project <id>  --show
+
+  read <path[:start-end]...>
+                          Several files or line spans in one numbered result,
+                          sharing a byte budget; a file cut short names the span
+                          to ask for next. A path is from the current directory,
+                          the repository root, or a unique tracked suffix.
+                          Recorded.
+                            --task <slug>  --budget <bytes>  (default 24000)
+
+  index build             Build the code index (search.index) in the foreground.
+                            --project <id>
+
+  index status            Whether the code index is fresh, stale, building or absent.
+                            --project <id>
+
+  requirements template   The calls that retrieve the asked sources.
+                            --task <slug>  --requirement <url>   repeatable
+
+  requirements normalize  Build the task's requirement envelope from what the
+                          session captured. Advances the route.
+                            --task <slug>
+
+  requirements acs        The acceptance units of the task's envelope. Read-only.
+                            --task <slug>
+
+  report                  The evidence of a task and what was not verified,
+                          generated from its ledger.
+                            --task <slug>
 
   locate [terms...]       A ranked shortlist of the files a request is probably
                           about, each with the reason it ranked: path and
@@ -71,6 +213,11 @@ export const USAGE = `ambicode <command> [options]
                           provenance and applicable policy. No provider,
                           reviewer, or publication call; no project command or
                           configured check runs; nothing is written.
+                          --activity investigate is deprecated: it runs
+                          route start investigate, with --task-open or the
+                          --term values joined, then the paths, as the request;
+                          --requirement and --project pass through; --evidence
+                          is ignored.
                             --activity <review|task|plan|investigate>  Required.
                             --project <id>        Required when more than one
                                                   project is configured and the
@@ -125,7 +272,11 @@ export const USAGE = `ambicode <command> [options]
                             --task <slug>         Save under this task's directory.
                                                   Without it, the first --requirement
                                                   names the directory, and a run with
-                                                  neither belongs to no task.
+                                                  neither belongs to no task. With a
+                                                  task baseline, changes that predate
+                                                  the task are left out.
+                            --estimate            Print what the review would cover
+                                                  and run, and write nothing.
                             --exclude <glob>      Do not review paths matching this
                                                   glob; repeatable, added to
                                                   review.excludePaths. The way past a
@@ -166,32 +317,18 @@ export const USAGE = `ambicode <command> [options]
 
   view                  Open a saved review in a local page on 127.0.0.1, to
                           read it and, for a merge request review, select
-                          comments to publish. The link is printed and opened
-                          once; the page stops on Ctrl-C or when it idles out.
+                          comments to publish. The link is printed; the page
+                          stops on Ctrl-C or when it idles out.
                             --review <id|path>    The review id from the report, or
                                                   the path of its saved result.json.
-                            --no-open             Print the URL without launching a
-                                                  browser.
+                            --open                Also launch a browser; ask the user
+                                                  first.
 
   version                 Print the helper and git versions.
 
 Global:
   --json                  Emit structured output instead of text.
 `;
-
-type Rendered = {
-  text: string;
-  data: unknown;
-  /** How `--json` serializes `data`; pretty unless the command says otherwise. */
-  json?: JsonFormat;
-  /** A command that keeps serving until this settles, e.g. the review page. */
-  wait?: { until: Promise<string>; stop: (reason: string) => Promise<void> };
-  /**
-   * Nonzero when the *finding* is the outcome (e.g. `policy check` reported an
-   * error) rather than a failure to run; an operator error still throws and exits 2.
-   */
-  exitCode?: number;
-};
 
 export async function main(argv: readonly string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -204,7 +341,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   // The hook entry point has its own I/O contract (stdin JSON in, hook JSON out,
   // always exit 0), so it bypasses option parsing and `dispatch`.
   if (command === 'hook') {
-    const { runHook, MAX_HOOK_INPUT_BYTES } = await import('../hook/run-hook.ts');
+    const { runHook } = await import('#hook/events/run-hook');
     const runtime = await createRuntime();
     const stdin = (await runtime.stdin.read(MAX_HOOK_INPUT_BYTES)) ?? '';
     const output = await runHook(runtime, stdin);
@@ -214,11 +351,13 @@ export async function main(argv: readonly string[]): Promise<number> {
 
   // Recognized here rather than by `runPolicy` inspecting its operands, so a
   // path literally named "check" stays reachable as `policy -- check`.
-  const name = command === 'policy' && rest[0] === 'check' ? 'policy check' : command === 'note' && rest[0] === 'save' ? 'note save' : command;
-  const commandArgv = name === 'policy check' || name === 'note save' ? rest.slice(1) : rest;
+  const subcommand =
+    command === 'policy' && rest[0] === 'check' ? 'check' : command === 'note' && NOTE_COMMANDS.includes(rest[0] ?? '') ? rest[0] : command === 'route' && ROUTE_COMMANDS.includes(rest[0] ?? '') ? rest[0] : command === 'requirements' && REQUIREMENTS_COMMANDS.includes(rest[0] ?? '') ? rest[0] : command === 'index' && INDEX_COMMANDS.includes(rest[0] ?? '') ? rest[0] : command === 'rules' && RULES_COMMANDS.includes(rest[0] ?? '') ? rest[0] : command === 'plan' && rest[0] === 'check' ? 'check' : command === 'worker' && rest[0] === 'run' ? 'run' : undefined;
+  const name = subcommand === undefined ? command : `${command} ${subcommand}`;
+  const commandArgv = subcommand === undefined ? rest : rest.slice(1);
 
-  const spec = SPECS[name];
-  if (spec === undefined) {
+  const entry = COMMANDS.get(name);
+  if (entry === undefined) {
     process.stderr.write(`Unknown command "${command}".\n\n${USAGE}`);
     return 2;
   }
@@ -226,9 +365,12 @@ export async function main(argv: readonly string[]): Promise<number> {
   try {
     // Parsed and validated before any runtime exists: a bad argument must not
     // reach a process, the filesystem or a provider.
-    const args = parseArgs(name, commandArgv, spec);
-    validateCombination(name, args);
-    const rendered = await dispatch(name, args);
+    const args = parseArgs(name, commandArgv, entry.options);
+    entry.validate?.(args);
+    const started = performance.now();
+    const logged: Logged = {};
+    const rendered = await dispatch(entry, args, logged);
+    for (const warning of rendered.warnings ?? []) process.stderr.write(`${warning}\n`);
     process.stdout.write(
       args.flag('json') ? formatJsonOutput(rendered.data, rendered.json ?? 'pretty') : `${rendered.text}\n`,
     );
@@ -236,93 +378,72 @@ export async function main(argv: readonly string[]): Promise<number> {
       const reason = await serveUntilStopped(rendered.wait);
       process.stdout.write(`The review page stopped: ${reason}.\n`);
     }
-    return rendered.exitCode ?? 0;
+    const exit = rendered.exitCode ?? 0;
+    await logged.log?.({ name, argv: commandArgv, task: args.value('task'), exit, ms: Math.round(performance.now() - started), out: Buffer.byteLength(rendered.text) });
+    return exit;
   } catch (error) {
     return reportFailure(error);
   }
 }
 
 const VERSION_OPTIONS = { flags: ['json'] } as const;
+const NOTE_COMMANDS = ['save', 'promote', 'list'];
+const ROUTE_COMMANDS = ['start', 'next', 'status', 'stop'];
+const REQUIREMENTS_COMMANDS = ['template', 'normalize', 'acs'];
+const INDEX_COMMANDS = ['build', 'status'];
+const RULES_COMMANDS = ['discover', 'apply', 'revert'];
 
-export const SPECS: Record<string, OptionSpec | undefined> = {
-  init: INIT_OPTIONS,
-  config: CONFIG_OPTIONS,
-  locate: LOCATE_OPTIONS,
-  policy: POLICY_OPTIONS,
-  'policy check': POLICY_CHECK_OPTIONS,
-  'note save': NOTE_SAVE_OPTIONS,
-  prepare: PREPARE_OPTIONS,
-  review: REVIEW_OPTIONS,
-  bundle: BUNDLE_OPTIONS,
-  view: VIEW_OPTIONS,
-  version: VERSION_OPTIONS,
+const viewCommand: CliCommand = {
+  name: 'view',
+  options: VIEW_OPTIONS,
+  run: async (runtime, args) => {
+    // Loaded here and nowhere else: see `view-options.ts`.
+    const { renderView, runView } = await import('./commands/review/view.ts');
+    // stderr, so a `--json` reader of stdout still receives one document; a
+    // closed reader (EPIPE) must cost the diagnostic line, not the page.
+    process.stderr.on('error', () => undefined);
+    const output = await runView(runtime, args, { log: (line) => process.stderr.write(`${line}\n`) });
+    return {
+      text: renderView(output),
+      data: viewData(output),
+      wait: { until: output.stopped, stop: output.stop },
+    };
+  },
 };
 
-function validateCombination(command: string, args: ParsedArgs): void {
-  if (command === 'review' || command === 'bundle') validateTargetArgs(command, args);
+const versionCommand: CliCommand = {
+  name: 'version',
+  options: VERSION_OPTIONS,
+  run: async (runtime) => {
+    const output = await versionOutput(runtime);
+    return { text: `${output.plugin}\n${output.git}\n${output.node}`, data: output };
+  },
+};
+
+const COMMANDS: ReadonlyMap<string, CliCommand> = new Map([
+  initCommand, doctorCommand, rulesDiscoverCommand, rulesApplyCommand, rulesRevertCommand, configCommand, locateCommand,
+  policyCommand, policyCheckCommand, noteSaveCommand, notePromoteCommand, noteListCommand, planCheckCommand, checkCommand,
+  formatCommand, workerRunCommand, reportCommand, routeStartCommand, routeNextCommand, routeStatusCommand, routeStopCommand,
+  mapCommand, refsCommand, findCommand, relatesCommand, readCommand, indexBuildCommand, indexStatusCommand, requirementsTemplateCommand,
+  requirementsNormalizeCommand, requirementsAcsCommand, prepareCommand, reviewCommand, bundleCommand, viewCommand, versionCommand,
+].map((entry) => [entry.name, entry]));
+
+export const SPECS: Record<string, OptionSpec | undefined> = Object.fromEntries([...COMMANDS].map(([name, entry]) => [name, entry.options]));
+
+interface Logged { log?: (invocation: Invocation) => Promise<void> }
+
+async function dispatch(command: CliCommand, args: ParsedArgs, logged: Logged): Promise<Rendered> {
+  const shell = await createRuntime();
+  const task = args.value('task');
+  const cwd = task === null ? shell.cwd : await taskWorkingDirectory(shell, task);
+  const created = cwd === shell.cwd ? shell : await createRuntime({ cwd });
+  const recorder = new RecordingProcessRunner(created.runner);
+  const runtime: Runtime = { ...created, runner: recorder };
+  logged.log = (invocation) => logInvocation(runtime, recorder.records, invocation);
+  const rendered = await command.run(runtime, args);
+  const notices = runtime.notices ?? [];
+  return notices.length === 0 ? rendered : { ...rendered, warnings: [...notices, ...(rendered.warnings ?? [])] };
 }
-
-async function dispatch(command: string, args: ParsedArgs): Promise<Rendered> {
-  const runtime = await createRuntime();
-
-  switch (command) {
-    case 'init': {
-      const output = await runInit(runtime, args);
-      return { text: renderInit(output), data: output };
-    }
-    case 'config': {
-      const output = await runConfig(runtime);
-      return { text: renderConfig(output), data: output };
-    }
-    case 'policy': {
-      const output = await runPolicy(runtime, args);
-      return { text: renderPolicy(output), data: output };
-    }
-    case 'policy check': {
-      const output = await runPolicyCheck(runtime, args);
-      return { text: renderPolicyCheck(output), data: output, ...(output.ok ? {} : { exitCode: 1 }) };
-    }
-    case 'note save': {
-      const output = await runNoteSave(runtime, args);
-      return { text: renderNoteSave(output), data: output };
-    }
-    case 'locate': {
-      const output = await runLocate(runtime, args);
-      // Compact: its reader is a model, and indentation on a path list carries no information.
-      return { text: renderLocate(output), data: output, json: 'compact' };
-    }
-    case 'prepare': {
-      const run = await runPrepare(runtime, args);
-      return { text: renderPrepare(run), data: run.data, json: run.json };
-    }
-    case 'review': {
-      const output = await runReview(runtime, args);
-      return { text: renderReview(output), data: output };
-    }
-    case 'bundle': {
-      const output = await runBundle(runtime, args);
-      return { text: renderBundle(output), data: output };
-    }
-    case 'view': {
-      // Loaded here and nowhere else: see `view-options.ts`.
-      const { renderView, runView } = await import('./commands/view.ts');
-      // stderr, so a `--json` reader of stdout still receives one document; a
-      // closed reader (EPIPE) must cost the diagnostic line, not the page.
-      process.stderr.on('error', () => undefined);
-      const output = await runView(runtime, args, { log: (line) => process.stderr.write(`${line}\n`) });
-      return {
-        text: renderView(output),
-        data: viewData(output),
-        wait: { until: output.stopped, stop: output.stop },
-      };
-    }
-    default: {
-      const output = await versionOutput(runtime);
-      return { text: `${output.plugin}\n${output.git}\n${output.node}`, data: output };
-    }
-  }
-}
-
 
 async function serveUntilStopped(wait: {
   until: Promise<string>;
@@ -347,10 +468,8 @@ function viewData(output: ViewOutput): Record<string, unknown> {
   return data;
 }
 
-async function versionOutput(
-  runtime: Awaited<ReturnType<typeof createRuntime>>,
-): Promise<{ plugin: string; git: string; node: string }> {
-  const { Git } = await import('../git/git.ts');
+async function versionOutput(runtime: Runtime): Promise<{ plugin: string; git: string; node: string }> {
+  const { Git } = await import('#platform/git/git');
   const git = new Git({ runner: runtime.runner, repositoryRoot: runtime.cwd });
   let gitVersion: string;
   try {
