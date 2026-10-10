@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { parseArgs } from '#util/args';
-import { runPlanCheckCommand, PLAN_CHECK_OPTIONS } from '#cli/commands/workers/plan-check';
 import { answerGates } from '#hook/events/gate-answer';
 import { NodeProcessRunner } from '#platform/ports/node-process-runner';
 import { nodeFileSystem } from '#platform/ports/filesystem';
@@ -74,8 +72,8 @@ describe('06-H1/06-H2 plan route integration on ts-feature-boundary', () => {
       };
       const check = async (text: string) => {
         work += 1;
-        await writeFile(path.join(root, '.ambicode', 'task', TASK, 'steps', 'plan-body.md'), text);
-        return runPlanCheckCommand(assembled.runtime, parseArgs('plan check', ['--task', TASK, '--from', 'steps/plan-body.md'], PLAN_CHECK_OPTIONS));
+        await writeFile(path.join(root, '.ambicode', 'tasks', TASK, 'steps', 'plan-body.md'), text);
+        return engine.advance({ task: TASK, session: A, cause: 'route-next', scratchpadDir: scratchpad });
       };
 
       ceremony += 1;
@@ -91,14 +89,14 @@ describe('06-H1/06-H2 plan route integration on ts-feature-boundary', () => {
       assert.ok(write.bytes <= 3072, `plan-write delivery ${write.bytes}`);
 
       const failing = await check(body('src/invoices/service.ts:30'));
-      assert.equal(failing.failed, true);
-      assert.match(failing.next ?? '', /Plan check FAILED: 1 bad anchors/);
+      assert.equal(failing.position, 'plan-write');
+      assert.match(failing.text, /bad anchor: src\/invoices\/service\.ts:30 line-out-of-range/);
       const passing = await check(body('src/invoices/service.ts:3-6'));
-      assert.equal(passing.failed, false);
-      assert.match(passing.next ?? '', /Revise \(3 left\)/);
-      for (const output of [failing, passing]) assert.ok(JSON.stringify(output).length <= 8000);
+      assert.equal(passing.position, 'plan-accept');
+      assert.match(passing.text, /Revise \(3 left\)/);
+      for (const output of [failing, passing]) assert.ok(output.bytes <= 4096, `${output.bytes}`);
 
-      const ledger = async () => readLedger(nodeFileSystem, path.join(root, '.ambicode', 'task', TASK));
+      const ledger = async () => readLedger(nodeFileSystem, path.join(root, '.ambicode', 'tasks', TASK));
       const print = (await ledger()).findLast((entry) => entry.kind === 'gate' && entry['gate'] === 'plan-accept')!;
       await hook(`Accept this plan? [ambicode gate plan-accept ${print.id}]`, 'Accept', ['Accept', 'Revise', 'Reject']);
 
@@ -106,7 +104,7 @@ describe('06-H1/06-H2 plan route integration on ts-feature-boundary', () => {
       console.log(entries.map((entry) => `${entry.kind}${entry.kind === 'step' ? ` ${entry['step']}:${entry['status']}` : ''}${typeof entry['gate'] === 'string' ? ` ${entry['gate']}` : ''}${typeof entry['via'] === 'string' ? ` via:${entry['via']}` : ''}`).join('\n'));
       const plan = entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'plan');
       assert.ok(plan !== undefined && typeof plan['promotedFrom'] === 'string');
-      assert.equal((await readdir(path.join(root, '.ambicode', 'task', TASK))).filter((name) => /^plan_.*\.md$/.test(name)).length, 1);
+      assert.equal((await readdir(path.join(root, '.ambicode', 'tasks', TASK))).filter((name) => /^plan_.*\.md$/.test(name)).length, 1);
       const decision = entries.find((entry) => entry.kind === 'acceptance' && entry['gate'] === 'decision:discount-order');
       assert.equal(decision?.['via'], 'hook');
 

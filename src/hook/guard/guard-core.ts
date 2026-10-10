@@ -2,8 +2,8 @@
 // (see guard.ts). Files are read by the injected `GuardState`, never from here.
 import { ownerOfHarness } from '#harness/session/harness';
 import { ownerOf } from '#modules/evidence/ownership';
-import { basename, type Directories, parseCommand, type Segment } from '../shell/command-parser.ts';
-import type { GuardInput, GuardState } from '../types/guard.ts';
+import { basename, parseCommand, type Segment } from '../shell/command-parser.ts';
+import type { ActiveRoute, GuardInput, GuardState } from '../types/guard.ts';
 
 type Decision = Record<string, unknown>;
 
@@ -12,9 +12,9 @@ function decide(permissionDecision: 'ask' | 'deny', reason: string): Decision {
 }
 
 const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const TASK_DIR = /(?:^|\/)\.ambicode\/task(?:\/|$)/;
-const PLAN_BODY = /^(.*\/)?\.ambicode\/task\/([^/]+)\/steps\/plan-body\.md$/;
-const INIT_FILES = /(?:^|\/)(?:\.ambicode\/config\.yaml|\.gitignore)$/;
+const RUN_DIR = /(?:^|\/)\.ambicode\/(?:tasks|reviews)(?:\/|$)/;
+const PLAN_BODY = /^(.*\/)?\.ambicode\/tasks\/([^/]+)\/steps\/plan-body\.md$/;
+const CONTEXT_DIR = /(?:^|\/)\.ambicode\/context(?:\/|$)/;
 
 function isAbsolute(file: string): boolean {
   return file.startsWith('/') || file.startsWith('~') || /^[A-Za-z]:\//.test(file);
@@ -23,7 +23,9 @@ function isAbsolute(file: string): boolean {
 /** A word quoted in a reason, cut so a pathological command cannot make the reason megabytes long. */
 const shown = (word: string): string => (word.length > 120 ? `${word.slice(0, 120)}…` : word);
 
-/** Lexical: `.` and `..` resolved, `\` read as `/`, relative paths joined to `base` when one is known. */
+
+/** Lexical: `.` and `..` resolved, `\` read as `/`, a relative path joined to `base` when one is known. */
+
 function normalize(file: string, base?: string): string {
   let text = file.replace(/\\/g, '/');
   if (base !== undefined && !isAbsolute(text)) text = `${base.replace(/\\/g, '/')}/${text}`;
@@ -41,10 +43,14 @@ function normalize(file: string, base?: string): string {
 
 function noteSaveReason(pluginRoot: string): string {
   return (
-    `AMBICODE: .ambicode/task/ is written only through \`node "${pluginRoot}/scripts/ambicode.mjs" note save ` +
+    `AMBICODE: .ambicode/tasks/ and .ambicode/reviews/ are written only through \`node "${pluginRoot}/scripts/ambicode.mjs" note save ` +
     '--task <slug> --kind investigation|plan-draft|notes` or `note promote --task <slug>`, with the note on standard ' +
     'input. It names the file, stamps the time and adds the label. Run that instead.'
   );
+}
+
+function planBodyReason(slug: string): string {
+  return `AMBICODE: the plan body is not written with the shell. Write it with the Write tool to .ambicode/tasks/${slug}/steps/plan-body.md, then run route next: the route saves it as the draft and checks it.`;
 }
 
 const USER_DECIDES = 'The user decides, so this asks. Approve only if the user asked for it in this session.';
@@ -91,99 +97,6 @@ function gitOperation(segment: Segment): string | null {
   return null;
 }
 
-// More distinct directories than any real command leaves open is one the shell alone can place.
-const MAX_PLACES = 16;
-
-/**
- * Every directory a path may be resolved in: `cwd` moved by each change, where a change that may not happen
- * (`maybe`) is taken both ways. `null`: only the shell knows; `undefined`: the hook gave no cwd.
- */
-function placesOf(directories: Directories, cwd: string | undefined): (string | null | undefined)[] {
-  let places: (string | null | undefined)[] = [cwd];
-  for (const move of directories) {
-    if (move === null) {
-      places = [null];
-      continue;
-    }
-    const to = typeof move === 'string' ? move : move.maybe;
-    const moved = places.map((base) => (isAbsolute(to) ? normalize(to) : base === null ? null : normalize(to, base)));
-    places = [...new Set(typeof move === 'string' ? moved : [...places, ...moved])];
-    if (places.length > MAX_PLACES) places = [null];
-  }
-  return places;
-}
-
-// More brace alternatives than any real command writes to are taken to reach anywhere.
-const MAX_EXPANSIONS = 64;
-
-/** The words a brace pattern expands to, `{a..z}` sequences kept as `*`; `null` past `MAX_EXPANSIONS`. */
-function braces(text: string): string[] | null {
-  const open = text.indexOf('{');
-  if (open === -1) return [text];
-  let depth = 0;
-  const commas: number[] = [];
-  let close = -1;
-  for (let at = open; at < text.length && close === -1; at++) {
-    if (text[at] === '{') depth++;
-    else if (text[at] === '}' && --depth === 0) close = at;
-    else if (text[at] === ',' && depth === 1) commas.push(at);
-  }
-  if (close === -1) return [text];
-  const body = text.slice(open + 1, close);
-  const alternatives =
-    commas.length > 0 ? [open, ...commas].map((from, index) => text.slice(from + 1, [...commas, close][index])) : body.includes('..') ? ['*'] : null;
-  const rest = braces(text.slice(close + 1));
-  if (rest === null) return null;
-  const heads = alternatives === null ? [`${text.slice(0, close + 1)}`] : alternatives.flatMap((alternative) => braces(text.slice(0, open) + alternative) ?? ['*']);
-  if (heads.length * rest.length > MAX_EXPANSIONS) return null;
-  return heads.flatMap((head) => rest.map((tail) => head + tail));
-}
-
-/** Whether a glob component can match `name`, a dot at its start included (`dotglob`, `GLOB_DOTS`). */
-function globMatches(glob: string, name: string): boolean {
-  let source = '';
-  for (let at = 0; at < glob.length; at++) {
-    const c = glob[at]!;
-    if (c === '*') source += '.*';
-    else if (c === '?') source += '.';
-    else if (c === '[') {
-      const close = glob.indexOf(']', at + 2);
-      if (close === -1) source += '\\[';
-      else {
-        source += `[${glob.slice(at + 1, close).replace(/^[!^]/, '^').replace(/[\\\]]/g, '\\$&')}]`;
-        at = close;
-      }
-    } else source += c.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-  }
-  try {
-    return new RegExp(`^${source}$`).test(name);
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Where a glob or brace pattern resolved from `base` writes. Every brace alternative is written (zsh), so one in
- * the task directory is `task`; a glob that can match a path there is `unknown`, as only the shell knows the matches.
- */
-function patternPlace(pattern: string, base: string | undefined): 'task' | 'outside' | 'unknown' {
-  const words = braces(pattern);
-  if (words === null) return 'unknown';
-  let place: 'outside' | 'unknown' = 'outside';
-  for (const word of words) {
-    const path = normalize(word, base);
-    if (!/[*?[]/.test(word)) {
-      if (TASK_DIR.test(path)) return 'task';
-      continue;
-    }
-    const parts = path.split('/');
-    if (parts.some((part) => part.includes('**')) || parts.some((part, at) => at + 1 < parts.length && globMatches(part, '.ambicode') && globMatches(parts[at + 1]!, 'task'))) {
-      place = 'unknown';
-    }
-  }
-  return place;
-}
-
 function recursive(segment: Segment): boolean {
   for (const [at, word] of segment.argv.entries()) {
     if (at === 0 || segment.opaque[at]) continue;
@@ -197,44 +110,41 @@ function contains(directory: string, inner: string): boolean {
   return inner === directory || inner.startsWith(directory.endsWith('/') ? directory : `${directory}/`);
 }
 
-/**
- * `rm -r` on the directory the command runs in or the session's own, an ancestor of either, `/` or home, in any
- * directory it may run in. `undefined` base: unknown cwd.
- */
+/** `rm -r` of the directory the command runs in, an ancestor of it, `/`, home or `*`. `cwd` is undefined when the hook gave none. */
 function removesRoot(segment: Segment, cwd: string | undefined): string | null {
   if (!recursive(segment)) return null;
   for (const target of segment.writeTargets) {
     if (target.opaque) continue;
-    if (['/', '~', '~/', '*', './*'].includes(target.path)) return target.path;
-    for (const base of placesOf(target.directories, cwd)) {
-      if (typeof base !== 'string') {
-        if (base === undefined && /^\.\.?(?:\/|$)/.test(normalize(target.path))) return target.path;
-        if (base === null && cwd !== undefined && isAbsolute(target.path) && contains(normalize(target.path), normalize(cwd))) return target.path;
-        continue;
-      }
-      const resolved = normalize(target.path, base);
-      if (contains(resolved, normalize(base)) || (cwd !== undefined && contains(resolved, normalize(cwd)))) return target.path;
-      if (!isAbsolute(base) && /^\.\.?(?:\/|$)/.test(resolved)) return target.path;
-    }
+    const here = normalize(target.path);
+    if (['/', '~', '~/', '*', './*'].includes(target.path) || /^\.\.?(?:\/|$)/.test(here)) return target.path;
+    if (cwd !== undefined && contains(normalize(target.path, cwd), normalize(cwd))) return target.path;
   }
   return null;
 }
 
+// Expansions are not parsed, so a command nested in one is matched by its text.
+const NESTED = /\$\(|`|<\(/;
+const DANGEROUS = /\bgit\s+(?:\S+\s+)*?(?:commit|push|stash|reset|checkout|clean|rebase|merge|branch)\b|\bglab\s+mr\b|\.ambicode\/(?:tasks|reviews)|\brm\s+-\w*[rR]/;
+const NESTED_REASON = 'AMBICODE: cannot read a command inside $(...) or backticks; approve only if you asked for it.';
+
+const DIRECTORY_CHANGE = new Set(['cd', 'pushd', 'popd']);
+
 /**
  * Per segment: git/glab state changes and `rm -r` of the root ask; a literal write target under the task directory
- * denies; a target only the shell can resolve asks, never denies (G14), and so does a command not wholly analysed.
- * Heredoc bodies were never tokenised, so a `note save` body is not inspected (M12). Each target is resolved in the
- * directory its own scope runs in.
+ * denies; a target only the shell can resolve asks, never denies (G14). Directories are not tracked, so a relative
+ * target after a `cd` in the same command is not provably outside the task directory and asks. Heredoc bodies are
+ * never tokenised, so a `note save` body is not inspected (M12).
  */
-function bashDecision(command: string, cwd: string | undefined, pluginRoot: string, bsdSed: boolean, cdpath: boolean): Decision {
+function bashDecision(command: string, cwd: string | undefined, pluginRoot: string): Decision {
   const asks = new Set<string>();
-  const segments = parseCommand(command, { bsdSed, cdpath });
-  const analysed = !segments.some((segment) => segment.unparsed);
+  const segments = parseCommand(command);
+  let moved = false;
   for (const segment of segments) {
     if (segment.unparsed) {
-      asks.add(`AMBICODE: cannot tell what this runs: part of the command is read differently by bash and zsh, or is beyond what the guard parses. ${USER_DECIDES}`);
+      if (/\.ambicode\/(?:tasks|reviews)|git/.test(segment.raw)) asks.add(`AMBICODE: cannot tell what this runs: part of the command is not closed or is beyond what the guard parses. ${USER_DECIDES}`);
       continue;
     }
+    if (segment.argv.some((word, at) => segment.opaque[at] && NESTED.test(word) && DANGEROUS.test(word))) asks.add(NESTED_REASON);
     const name = commandName(segment);
     if (unknownName(segment)) asks.add(`AMBICODE: cannot tell what this runs: \`${shown(segment.argv[0]!)}\` names a command only when the shell expands it. ${USER_DECIDES}`);
     if (name === 'git') {
@@ -248,32 +158,39 @@ function bashDecision(command: string, cwd: string | undefined, pluginRoot: stri
       if (root !== null) asks.add(`AMBICODE: \`rm -r ${root}\` deletes the working directory or everything above it. ${USER_DECIDES}`);
     }
     for (const target of segment.writeTargets) {
-      const places = placesOf(target.directories, cwd).map((base) => {
-        if (base === null && !isAbsolute(target.path)) return 'unknown';
-        if (target.pattern) return patternPlace(target.path, base ?? undefined);
-        return TASK_DIR.test(normalize(target.path, base ?? undefined)) ? 'task' : 'outside';
-      });
-      if (target.opaque || places.includes('unknown')) {
+      const path = normalize(target.path, cwd);
+      if (target.opaque) {
         asks.add(`AMBICODE: cannot tell where this writes: \`${shown(target.path)}\` is resolved only when the shell runs it. ${USER_DECIDES}`);
-      } else if (places.every((place) => place === 'task')) {
-        if (analysed) return decide('deny', noteSaveReason(pluginRoot));
-        asks.add(noteSaveReason(pluginRoot));
-      } else if (places.includes('task')) {
-        asks.add(`AMBICODE: cannot tell where this writes: \`${shown(target.path)}\` is in the task directory only if an earlier directory change did or did not happen. ${USER_DECIDES}`);
+      } else if (RUN_DIR.test(path)) {
+        const slug = PLAN_BODY.exec(path)?.[2];
+        const reason = slug === undefined ? noteSaveReason(pluginRoot) : planBodyReason(slug);
+        if (!segments.some((other) => other.unparsed)) return decide('deny', reason);
+        asks.add(reason);
+      } else if (moved && !isAbsolute(target.path)) {
+        asks.add(`AMBICODE: cannot tell where this writes: \`${shown(target.path)}\` is relative to a directory an earlier \`cd\` changed. ${USER_DECIDES}`);
       }
     }
+    if (DIRECTORY_CHANGE.has(name)) moved = true;
   }
   return asks.size === 0 ? {} : decide('ask', [...asks].join(' '));
 }
 
+
+const nonEmpty = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+
+function routeOf(input: GuardInput, state: GuardState | undefined): ActiveRoute | null {
+  const scratchpad = nonEmpty(input.scratchpad_dir);
+  const session = nonEmpty(input.session_id);
+  return state === undefined || (scratchpad === null && session === null) ? null : state.activeRoute(scratchpad, session);
+}
+
 function planBodyDecision(input: GuardInput, state: GuardState | undefined, taskDirectory: string, slug: string, pluginRoot: string): Decision {
   const refuse = (why: string): Decision =>
-    decide('deny', `AMBICODE: steps/plan-body.md is written only by the session that owns the task's live plan route; ${why}. ${noteSaveReason(pluginRoot)}`);
-  const session = typeof input.session_id === 'string' && input.session_id !== '' ? input.session_id : null;
+    decide('deny', `AMBICODE: steps/plan-body.md is written only by the session that owns the task's live plan route; ${why}. ${planBodyReason(slug)}`);
+  const session = nonEmpty(input.session_id);
   if (session === null) return refuse('the hook named no session');
   if (!isAbsolute(taskDirectory)) return refuse('the hook gave no absolute path for it');
-  const scratchpad = typeof input.scratchpad_dir === 'string' && input.scratchpad_dir !== '' ? input.scratchpad_dir : null;
-  const route = scratchpad === null || state === undefined ? null : state.activeRoute(scratchpad);
+  const route = routeOf(input, state);
   if (route === null) return refuse('no active route is on record for this session');
   if (route.skill !== 'plan' || route.task !== slug) return refuse(`this session's active route is ${route.skill} on ${route.task}, not plan on ${slug}`);
   const entries = state!.ledger(taskDirectory);
@@ -283,56 +200,23 @@ function planBodyDecision(input: GuardInput, state: GuardState | undefined, task
   if (owner.state === 'unknown') return refuse(owner.reason);
   const mine = ownerOfHarness(entries, session);
   if (mine !== null && owner.session === mine) return {};
-  if (mine !== null && owner.takenOver.includes(mine)) {
-    return decide(
-      'deny',
-      `AMBICODE: route-taken-over: session ${owner.session} took over the plan route on ${slug} (route ${owner.routeId}); ` +
-        'this session no longer writes its files. Stop and tell the user: taking it back is their decision (`--adopt` ' +
-        'on a new plan start), or the work continues under another `--task`.',
-    );
-  }
   return refuse(`session ${owner.session} owns it`);
 }
 
 function fileDecision(input: GuardInput, state: GuardState | undefined, pluginRoot: string): Decision {
   const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
   if (typeof file !== 'string' || file === '') return {};
-  const cwd = typeof input.cwd === 'string' && input.cwd !== '' ? input.cwd : undefined;
+  const cwd = nonEmpty(input.cwd) ?? undefined;
   const target = normalize(file, cwd);
-  if (TASK_DIR.test(target)) {
+  if (RUN_DIR.test(target)) {
     const body = PLAN_BODY.exec(target);
-    if (body !== null && !TASK_DIR.test(body[1] ?? '')) {
-      return planBodyDecision(input, state, `${body[1] ?? ''}.ambicode/task/${body[2]!}`, body[2]!, pluginRoot);
+    if (body !== null && !RUN_DIR.test(body[1] ?? '')) {
+      return planBodyDecision(input, state, `${body[1] ?? ''}.ambicode/tasks/${body[2]!}`, body[2]!, pluginRoot);
     }
     return decide('deny', noteSaveReason(pluginRoot));
   }
-  if (INIT_FILES.test(target) && typeof input.scratchpad_dir === 'string' && input.scratchpad_dir !== '') {
-    if (state?.activeRoute(input.scratchpad_dir)?.skill === 'init') {
-      return decide(
-        'deny',
-        'AMBICODE: an init route is active, and init writes .ambicode/config.yaml and its .gitignore lines itself when ' +
-          'the user accepts the proposal (`init --apply --set …`). Answer the init gate instead of editing the file.',
-      );
-    }
-  }
+  if (CONTEXT_DIR.test(target)) return decide('deny', 'AMBICODE: .ambicode/context/ is written only through `ambicode context write`, which enforces the size limits and refuses duplicates; use `ambicode context write`.');
   return {};
-}
-
-const TASK_COMMANDS = new Set(['route next', 'route status', 'route stop', 'report', 'note save', 'note promote', 'note list']);
-const PLAIN_COMMAND = /^[^|;&<>\n`$()\\'"]*$/;
-const SLUG = /^[\w.-]+$/;
-
-/** Platform contract: a PreToolUse hook answering `permissionDecision: 'allow'` with `updatedInput` runs the changed input. */
-export const PLATFORM = { updatedInput: true };
-
-/** The command with `--task <active task>` appended when it is one plain ambicode.mjs route command that names no task. */
-function withTask(command: string, task: string): string | null {
-  const match = /^[ \t]*node[ \t]+("[\w/.~ -]*ambicode\.mjs"|'[\w/.~ -]*ambicode\.mjs'|[\w/.~-]*ambicode\.mjs)[ \t]+(.*)$/.exec(command);
-  if (match === null || !SLUG.test(task) || !PLAIN_COMMAND.test(match[2]!)) return null;
-  const rest = match[2]!.trim().split(/\s+/);
-  const name = rest.slice(0, rest[0] === 'route' || rest[0] === 'note' ? 2 : 1).join(' ');
-  if (!TASK_COMMANDS.has(name) || rest.some((word) => word === '--task' || word.startsWith('--task='))) return null;
-  return `${command.trim()} --task ${task}`;
 }
 
 function permissionOf(decision: Decision): string | null {
@@ -340,42 +224,25 @@ function permissionOf(decision: Decision): string | null {
   return output?.permissionDecision ?? null;
 }
 
-/** In a headless route nobody can answer an ask: it becomes a deny that sends the model to stop the route. */
-function headlessDeny(decision: Decision, pluginRoot: string, task: string): Decision {
+/** In a headless route nobody can answer an ask: it becomes a deny that sends the model to finish with the reason. */
+function headlessDeny(decision: Decision): Decision {
   const reason = (decision['hookSpecificOutput'] as { permissionDecisionReason?: string }).permissionDecisionReason ?? '';
   return decide(
     'deny',
-    `${reason} This route is headless and no one can approve it, so do not run it. Run ` +
-      `\`node "${pluginRoot}/scripts/ambicode.mjs" route stop --task ${task} --reason blocked --detail "permission-denied: <what you needed>"\` and finish with the stop.`,
+    `${reason} This route is headless and no one can approve it, so do not run it. ` +
+      'Run `route stop --task <slug> --reason blocked --detail "permission-denied: <what you needed>"`, then ' +
+      'finish with a final message that says "permission-denied: <what you needed>".',
   );
 }
 
-/**
- * `pluginRoot` is the hook's `CLAUDE_PLUGIN_ROOT`, so the command in the message runs as written. `platform` picks
- * how `sed -i` reads its suffix, and the environment whether `CDPATH` is set: the guard runs where the command runs.
- */
-export function guardDecision(input: GuardInput, pluginRoot = '${CLAUDE_PLUGIN_ROOT}', state?: GuardState, platform: string = process.platform): Decision {
-  const decision = decideTool(input, pluginRoot, state, platform);
-  const scratchpad = typeof input.scratchpad_dir === 'string' && input.scratchpad_dir !== '' ? input.scratchpad_dir : null;
-  const route = scratchpad === null || state === undefined ? null : state.activeRoute(scratchpad);
-  if (permissionOf(decision) === 'ask' && route?.headless === true) return headlessDeny(decision, pluginRoot, route.task);
-  const command = input.tool_input?.command;
-  if (PLATFORM.updatedInput && route !== null && input.hook_event_name === 'PreToolUse' && Object.keys(decision).length === 0 && input.tool_name === 'Bash' && typeof command === 'string') {
-    const updated = withTask(command, route.task);
-    if (updated !== null) {
-      return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { ...input.tool_input, command: updated } } };
-    }
-  }
-  return decision;
-}
-
-function decideTool(input: GuardInput, pluginRoot: string, state: GuardState | undefined, platform: string): Decision {
+/** `pluginRoot` is the hook's `CLAUDE_PLUGIN_ROOT`, so the command in a message runs as written. */
+export function guardDecision(input: GuardInput, pluginRoot = '${CLAUDE_PLUGIN_ROOT}', state?: GuardState): Decision {
   if (input.hook_event_name !== 'PreToolUse') return {};
   const tool = input.tool_name ?? '';
-  if (FILE_TOOLS.has(tool)) return fileDecision(input, state, pluginRoot);
   const command = input.tool_input?.command;
-  if (tool !== 'Bash' || typeof command !== 'string') return {};
-  const bsdSed = platform === 'darwin' || platform.endsWith('bsd');
-  const cwd = typeof input.cwd === 'string' && input.cwd !== '' ? input.cwd : undefined;
-  return bashDecision(command, cwd, pluginRoot, bsdSed, (process.env.CDPATH ?? '') !== '');
+  let decision: Decision = {};
+  if (FILE_TOOLS.has(tool)) decision = fileDecision(input, state, pluginRoot);
+  else if (tool === 'Bash' && typeof command === 'string') decision = bashDecision(command, nonEmpty(input.cwd) ?? undefined, pluginRoot);
+  const route = routeOf(input, state);
+  return permissionOf(decision) === 'ask' && route?.headless === true ? headlessDeny(decision) : decision;
 }

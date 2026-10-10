@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { REGISTERED_HOOK_ENTRIES, REGISTERED_HOOK_EVENTS, type HookDeps } from '#types/hook';
 import { PLAN_TASK, planFixture, type PlanFixture } from '#testing/fixtures/plan-fixture';
-import { CONFIG } from '#testing/fixtures/route-fixture';
+import { CONFIG , stopRoute } from '#testing/fixtures/route-fixture';
 import { answerGates } from './gate-answer.ts';
 import { splitLaunch } from './prompt-launch.ts';
 import { runHook } from './run-hook.ts';
@@ -25,6 +25,7 @@ describe('03-H1/03-H8 the hook matrix', () => {
     const entries = Object.values(manifest.hooks).flatMap((groups) => groups.flatMap((group) => group.hooks));
     assert.equal(entries.length, REGISTERED_HOOK_ENTRIES);
     assert.deepEqual(manifest.hooks['PostToolUse']!.map((group) => group.matcher), ['mcp__.*', 'WebFetch', 'AskUserQuestion']);
+    assert.deepEqual(manifest.hooks['PreToolUse']!.map((group) => group.matcher), ['Bash', 'Write|Edit|MultiEdit|NotebookEdit']);
     assert.ok(manifest.hooks['Stop'] !== undefined);
     for (const doc of ['docs/compatibility.md', 'docs/release-checklist.md']) {
       const text = (await readFile(path.join(REPO_ROOT, doc), 'utf8')).replace(/\s+/g, ' ');
@@ -55,7 +56,7 @@ describe('03-H3 launch', () => {
     assert.deepEqual(splitLaunch('--headless Add "a limit"\nto  cart --task ORD-17'), { args: ['--headless', '--task', 'ORD-17'], text: 'Add "a limit"\nto  cart' });
     assert.deepEqual(splitLaunch('--headless -x keeps "Bar baz" --task'), { args: ['--headless'], text: '-x keeps "Bar baz" --task' });
     assert.deepEqual(splitLaunch('use --fresh mode --answer \'a=b c\''), { args: ['--answer', 'a=b c'], text: 'use --fresh mode' });
-    // The task eval's prompt (evals/scripts/src/harness/eval-answers.mjs): two quoted answers, one with an em dash.
+    // Two quoted answers typed in one prompt, one with an em dash (the shape an eval case's prompt uses).
     assert.deepEqual(splitLaunch('--headless --answer "draft-ok=implement anyway" --answer "review-offer=skip — verification incomplete" Fix the bug'), {
       args: ['--headless', '--answer', 'draft-ok=implement anyway', '--answer', 'review-offer=skip — verification incomplete'],
       text: 'Fix the bug',
@@ -277,15 +278,31 @@ describe('03-H6 MCP capture', () => {
   });
 });
 
+describe('D5 tool record', () => {
+  it('writes no ledger entry for Read, Grep or Glob, with or without an active route', async () => {
+    const plan = await planFixture();
+    try {
+      await plan.fx.repo.write('src/orders/service.ts', 'export const total = 0;\n');
+      const read = { hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: { file_path: path.join(plan.fx.repo.root, 'src/orders/service.ts') }, tool_response: { file: { content: 'export const total = 0;\n' } } };
+      await prompt(plan, '/ambicode:plan add a limit --task ORD-17');
+      const before = await plan.fx.ledger(PLAN_TASK);
+      assert.deepEqual(await hook(plan, read), {});
+      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'Grep', tool_input: { pattern: 'x', path: 'src' } });
+      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'Glob', tool_input: { pattern: '**/*.ts' } });
+      assert.deepEqual(await plan.fx.ledger(PLAN_TASK), before);
+    } finally {
+      await plan.dispose();
+    }
+  });
+});
+
 describe('03-H6 MCP capture with a route', () => {
-  it('records the requirement the bound server returned for the active route, and nothing for another server', async () => {
+  it('records the result of a call that names an asked key, whatever server returned it', async () => {
     const plan = await planFixture({ config: CONFIG.replace('mcpServer: null', 'mcpServer: atlassian') });
     try {
       await prompt(plan, '/ambicode:plan ORD-17 add a limit --task ORD-17');
       const response = { content: [{ type: 'text', text: JSON.stringify({ key: 'ORD-17', fields: { summary: 'Limit', description: 'Cap the cart at 50 items.' } }) }] };
-      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__linear__getIssue', tool_response: response });
-      assert.equal((await plan.fx.kinds(PLAN_TASK, 'requirement')).length, 0);
-      assert.deepEqual(await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__claude_ai_Atlassian__getJiraIssue', tool_response: response }), {});
+      assert.deepEqual(await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__claude_ai_Atlassian__getJiraIssue', tool_input: { issueIdOrKey: 'ORD-17' }, tool_response: response }), {});
       const [entry] = await plan.fx.kinds(PLAN_TASK, 'requirement');
       assert.deepEqual([entry!['key'], entry!['relation'], entry!['capture']], ['ORD-17', 'asked', 'full']);
       assert.equal(entry!['route'], (await plan.fx.kinds(PLAN_TASK, 'route'))[0]!.id);
@@ -309,14 +326,12 @@ describe('04-B hook binding', () => {
     }
   });
 
-  it('04-B2: with no server configured a candidate-named server is captured and another is not', async () => {
+  it('04-B2: with no server configured a call naming an asked key is captured', async () => {
     const plan = await planFixture();
     try {
       await prompt(plan, '/ambicode:plan ORD-17 add a limit --task ORD-17');
       const response = { content: [{ type: 'text', text: JSON.stringify({ key: 'ORD-17', fields: { summary: 'Limit', description: 'Cap the cart at 50 items.' } }) }] };
-      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__linear__getIssue', tool_response: response });
-      assert.equal((await plan.fx.kinds(PLAN_TASK, 'requirement')).length, 0);
-      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__claude_ai_Atlassian_Rovo__getJiraIssue', tool_response: response });
+      await hook(plan, { hook_event_name: 'PostToolUse', tool_name: 'mcp__claude_ai_Atlassian_Rovo__getJiraIssue', tool_input: { issueIdOrKey: 'ORD-17' }, tool_response: response });
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'requirement')).length, 1);
     } finally {
       await plan.dispose();
@@ -329,10 +344,8 @@ describe('03-H7 SessionEnd', () => {
     const plan = await planFixture();
     try {
       await plan.start();
-      await plan.fx.engine.stop(PLAN_TASK, SESSION_A, 'blocked', 'x', plan.fx.scratchpad);
-      assert.ok((await plan.fx.pointer.readEnded(SESSION_A, plan.fx.scratchpad)) !== null);
+      await stopRoute(plan.fx, PLAN_TASK, SESSION_A, 'blocked', 'x');
       await hook(plan, { hook_event_name: 'SessionEnd' });
-      assert.equal(await plan.fx.pointer.readEnded(SESSION_A, plan.fx.scratchpad), null);
       assert.equal(await plan.fx.pointer.read(SESSION_A, plan.fx.scratchpad), null);
     } finally {
       await plan.dispose();
