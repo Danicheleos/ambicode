@@ -19,10 +19,9 @@ async function investigate() {
 }
 
 describe('investigate diagnostics (07-I1)', () => {
-  it('07-I1: the shipped read step names the red-phase check command and says decline means do not run, inconclusive', async () => {
+  it('07-I1: the shipped read step no longer offers diagnostics: it has no check keys to name', async () => {
     const text = await readFile(path.join(REPO_ROOT, 'routes', 'investigate', 'read.md'), 'utf8');
-    assert.match(text, /check --task \{task\} --name <check> --file <spec> --phase red/);
-    assert.match(text, /don't run — inconclusive/);
+    assert.doesNotMatch(text, /--phase red|Diagnostics/);
   });
 
   it('07-I1: the shipped route reaches read, and an unauthorized propose check raises the gate that defaults to decline', async () => {
@@ -45,7 +44,7 @@ describe('investigate diagnostics (07-I1)', () => {
     try {
       await check({ name: 'unit' });
       const [print] = await fx.kinds(CHECK_TASK, 'gate');
-      const after = await fx.engine.advance({ task: CHECK_TASK, session: SESSION_A, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
+      const after = await fx.engine.advance({ task: CHECK_TASK, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
       assert.equal(after.position, 'read');
       assert.deepEqual((await fx.kinds(CHECK_TASK, 'revise')).map((entry) => entry['from']), ['read']);
       assert.equal((await check({ name: 'unit' })).outcome, 'ran');
@@ -61,7 +60,7 @@ describe('investigate diagnostics (07-I1)', () => {
     try {
       await check({ name: 'unit' });
       const [print] = await fx.kinds(CHECK_TASK, 'gate');
-      await fx.engine.advance({ task: CHECK_TASK, session: SESSION_A, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
+      await fx.engine.advance({ task: CHECK_TASK, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
       assert.equal((await check({ name: 'e2e' })).outcome, 'waiting');
       assert.deepEqual(runner.calls, []);
     } finally {

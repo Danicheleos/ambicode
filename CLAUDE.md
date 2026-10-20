@@ -73,6 +73,13 @@ don't assert** and **Before anything destructive**.
 
 ## Making changes
 
+- Fix the cause. Before writing new code (a function, branch, guard, option or
+  file), even code a plan or spec prescribes: find the existing code that
+  produces today's behaviour, edit it, and check whether the request's outcome
+  now holds. If it holds, keep that edit, skip the prescribed code and report
+  the departure. Judge by what the request asks for, not by the mechanism the
+  spec describes. Change the behaviour in place; an option no caller needs only
+  keeps the old one alive.
 - Extend the seam that already exists rather than adding a parallel one. A new
   option belongs beside the option it is the counterpart of, threaded through
   the same call path, sharing the values that path already computed.
@@ -129,6 +136,10 @@ makes measurement cheap in that project.
   24 runs the `.ts` sources directly; there is no compile step for tests.
 - `npm run test:unit` runs every test: `src/`, `tools/`, `fixtures/` and
   `evals/scripts/`. `npm run typecheck` is `tsc --noEmit`.
+- `test:unit` takes about 110s alone and longer beside other agents, past the
+  default 120s Bash timeout. Run it, and `verify`, in the foreground with
+  `timeout: 600000`. Never poll a backgrounded run with Monitor or sleep
+  timers: each timer that fires after your hand-back re-opens your run.
 - `npm run build` validates the route files, then esbuild bundles
   `src/cli/main.ts` into `scripts/ambicode.mjs` (with code-split `chunks/`) and
   `src/hook/guard/guard.ts` into `scripts/guard.mjs`. `scripts/` and
@@ -136,10 +147,11 @@ makes measurement cheap in that project.
 - `validate:plugin` (and so `verify`) shells out to the `claude` CLI.
 - `npm run bump` raises the patch version; the `version` lifecycle runs
   `tools/sync-plugin-version.mjs` to keep `.claude-plugin/plugin.json` in step.
-- `npm run evals` costs money and runs the bundle, not `src/`. Build first.
-  It is the synthetic skill-coverage suite under `evals/cases/` (one row per
-  case per run in `evals/history.jsonl`); `evals/README.md` has the cases,
-  the grader families and the cost. `npm run evals:dry` prints the command.
+- `npm run evals` (plugin arm) and `npm run evals:bare` (no plugin, the
+  baseline) cost money and run the bundle, not `src/`. Build first. Defaults:
+  Sonnet 5.5, effort low, 1 run. Cases are generated from
+  `evals/scripts/cases.mjs` (`npm run evals:generate`); results are written to
+  `evals/cases/results/`. `evals/README.md` explains the arms.
 
 CI (`.github/workflows/verify.yml`) runs `npm run verify` on Linux, macOS and
 native Windows `cmd`, plus an LF line-endings check. Paths, separators and
@@ -152,10 +164,11 @@ All of their behaviour lives in a single bundled CLI:
 
 - `.claude-plugin/plugin.json` is the manifest. `hooks/hooks.json` sends every
   hook event to `scripts/ambicode.mjs hook`. The exception is `PreToolUse` on
-  Bash (git, `glab mr`, `rm`, ledger paths) and on Write/Edit, which goes to
-  `scripts/guard.mjs`. The guard runs on every tool call, so it is built
-  separately with no chunks shared with the CLI. `src/architecture.test.ts`
-  caps it at 70 KiB.
+  Bash (git, `glab mr`, `ambicode.mjs`, `.ambicode/` paths) and on Write/Edit,
+  which goes to `scripts/guard.mjs`. The guard runs on every tool call, so it is
+  built separately with no chunks shared with the CLI;
+  `src/architecture.test.ts` caps its size (`GUARD_BUNDLE_MAX_BYTES`). Its
+  rules live in `src/hook/guard/rules/`, one file per concern.
 - `skills/<name>/SKILL.md` are the user-facing `/ambicode:<name>` skills
   (init, investigate, plan, review, rules, task). Each one only starts a route:
   `node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start <skill>`.

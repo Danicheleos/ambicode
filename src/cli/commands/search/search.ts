@@ -21,7 +21,7 @@ async function record(runtime: Runtime, args: ParsedArgs, entry: { kind: string;
   const slug = taskSlugFor({ requirementIds: [], task: args.value('task') });
   if (slug === null) return;
   const dir = await resolveTaskDir(runtime, slug);
-  const tools = await routeTools(runtime, slug);
+  const tools = await routeTools(runtime);
   const { session, view } = await tools.engine.command(COMMAND_SPECS.search, { task: slug }, async (scope) => scope);
   await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), session ?? runtime.ids.writerId(), async (ledger) => {
     await ledger.append({ ...(view === null ? {} : { route: view.routeId }), ...entry });
@@ -63,4 +63,4 @@ const searchCommand = (runSearch: typeof runMap): CliCommand['run'] => async (ru
 
 export const mapCommand: CliCommand = { name: 'map', summary: 'Files, symbols and spans a request touches, at most 6 KiB.', options: MAP_OPTIONS, run: searchCommand(runMap) };
 
-export const refsCommand: CliCommand = { name: 'refs', summary: 'Lines using each whole word, at most 4 KiB; --declarations lists declarations.', options: REFS_OPTIONS, run: searchCommand(runRefs) };
+export const refsCommand: CliCommand = { name: 'refs', summary: 'Lines using each whole word, at most 4 KiB; --declarations lists them.', options: REFS_OPTIONS, run: searchCommand(runRefs) };

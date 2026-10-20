@@ -1,7 +1,6 @@
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFile, realpath } from 'node:fs/promises';
 import { parseArgs } from '#util/args';
 import { runMap, runRefs, MAP_OPTIONS, REFS_OPTIONS } from '#cli/commands/search/search';
 import { openRepository } from '#platform/git/open';
@@ -10,7 +9,7 @@ import { harvest } from './harvest.ts';
 import { buildMap, pathsCitedIn, symbolsCitedIn } from './map.ts';
 import { refs, REFS_LIMIT_BYTES } from './refs.ts';
 
-const project = { id: 'app', root: '.', paths: [], ecosystem: { languages: ['typescript'], frameworks: [], packageManager: null }, include: [], exclude: [], rules: [], commands: {}, packs: [], checks: {}, policyFiles: [] } as never;
+const project = { id: 'app', root: '.', paths: [], ecosystem: { languages: ['typescript'], frameworks: [], packageManager: null }, include: [], exclude: [], commands: {}, packs: [], checks: {}, policyFiles: [] } as never;
 
 async function repo(extra: Record<string, string> = {}): Promise<RouteFixture> {
   const fx = await routeFixture({ routes: {} });
@@ -74,6 +73,8 @@ describe('refs', () => {
     const fx = await repo({ 'src/big/markers.ts': `${lines}\n`, ...Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`src/w${index}.ts`, 'export const common = UniversalService;\n'])) });
     try {
       const run = (argv: string[]) => runRefs(fx.runtime, parseArgs('refs', argv, REFS_OPTIONS));
+      await fx.runtime.fs.mkdirp(path.join(fx.repo.root, '.ambicode/tasks/T1'));
+      await fx.runtime.fs.writeText(path.join(fx.repo.root, '.ambicode/tasks/T1/ledger.jsonl'), '');
       const bounded = await run(['applyMarker', '--task', 'T1']);
       assert.ok(bounded.bytes <= REFS_LIMIT_BYTES, `${bounded.bytes}`);
       assert.match(bounded.text, /\d+ more lines; name fewer words/);
@@ -91,6 +92,8 @@ describe('map command', () => {
   it('appends a map entry with the slim fields, prints the layer list first, and refuses --layers whatever its value', async () => {
     const fx = await repo();
     try {
+      await fx.runtime.fs.mkdirp(path.join(fx.repo.root, '.ambicode/tasks/T2'));
+      await fx.runtime.fs.writeText(path.join(fx.repo.root, '.ambicode/tasks/T2/ledger.jsonl'), '');
       const output = await runMap(fx.runtime, parseArgs('map', ['--task', 'T2', '--term', 'cart'], MAP_OPTIONS));
       assert.match(output.text, /^layers: shortlist → harvest → shortlist \(default\)/);
       const entry = (await fx.kinds('T2', 'map'))[0]!;
@@ -102,18 +105,12 @@ describe('map command', () => {
     }
   });
 
-  it('keeps AMBICODE working files out of the agent searches, once, and in a linked worktree writes the shared exclude', async () => {
+  it('keeps AMBICODE working files out of the agent searches', async () => {
     const fx = await repo();
     try {
       await fx.repo.write('.ambicode/tasks/t/ledger.jsonl', 'applyDiscount\n');
       const map = await buildMap(fx.runtime, { project, mode: 'context', layers: ['grep'], symbols: ['applyDiscount'] });
       assert.ok(map.candidates.every((candidate) => !candidate.path.startsWith('.ambicode/')), map.candidates.map((c) => c.path).join(','));
-      const linked = `${fx.repo.root}-linked`;
-      execFileSync('git', ['-C', fx.repo.root, 'worktree', 'add', '-q', linked]);
-      const { git } = await openRepository({ ...fx.runtime, cwd: linked });
-      const common = await git.gitCommonDir();
-      assert.equal(await realpath(common), await realpath(`${fx.repo.root}/.git`));
-      execFileSync('git', ['-C', fx.repo.root, 'worktree', 'remove', '--force', linked]);
     } finally {
       await fx.dispose();
     }

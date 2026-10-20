@@ -1,6 +1,16 @@
-Design the change, then continue the route.
-- Reuse sweep first: for each piece the change needs, look for an existing one with `{cli} refs --declarations <name> --task {task}` and read the matches. Reuse over new; a new helper beside an existing one is a defect.
-- Write down the design and its real alternatives, with the cost and risk of each and one recommendation. Cite `path:line` for facts; name assumptions.
-- A decision is material when the alternatives lead to different code, contracts or behaviour a reviewer would notice; it is routine when policy, the requirement or the project's structure already settles it. Never ask about a routine one.
-- Ask the user each material decision with one `AskUserQuestion`, one question per decision, ending the question with `[ambicode gate decision:<slug>]` (a short kebab slug per decision). An unanswered decision stays open and the plan stays a draft.
-Then run `{cli} route next --task {task}`.
+Design, then plan.
+- Reuse sweep: per needed piece run `{cli} refs --declarations <name> --task {task}` and read them. Reuse over new: a parallel helper is a defect.
+- One recommendation. Cite `path:line` for facts; name assumptions.
+- Material when alternatives change code, contracts or behaviour a reviewer would notice. Never ask what policy, the requirement or the structure settles.
+- Ask each material one in its own `AskUserQuestion`, ending with `[ambicode gate decision:<slug>]`. Unanswered: continue; the plan stays a draft.
+Write the plan once with Write to `.ambicode/tasks/{task}/steps/plan-body.md`. If sent back: rewrite the whole file with Write, never patch or use the shell.
+Shape:
+- A `| requirement | section | code |` table: a row per requirement point and per domain term it introduces. `code`: `path:line` holding it, or `new: <file> <field/type>` the section adds. A point left out: `## Not covered` and why. Row: `| one default per workspace | Iteration 3 | new: src/views.ts View.workspaceId |`
+- Ordered, independently reviewable iterations:
+  - *Goal*: behaviour; why this order.
+  - *Changes*: full repo-relative `path:line` (`path:N-M`), never a bare name; approach. A new file has no line.
+  - *Accept*: observable criteria.
+  - *Checks*: affected check keys.
+  - *Leaves out*: what a later iteration owns.
+- Assumptions, open decisions, limitations. A file read and ruled out goes unnamed here too, even as unaffected.
+Name only files the plan changes or reuses.

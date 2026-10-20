@@ -30,6 +30,8 @@ export function evaluateConsent(input: {
     return { state: 'refused', reason: earlier ? 'superseded' : 'not-accepted', source: bound };
   }
   const option = String(bound['answer']);
+  // A gate with acting options: any other answer (`decline`, `skip`) is a decline, and a decline is never consent to act.
+  if (acting.length > 0 && !acting.includes(option)) return { state: 'refused', reason: 'not-accepted', source: bound };
   if (acting.includes(option)) {
     const printed = bound['via'] === 'hook' && typeof bound['instance'] === 'string' && chain.some((entry) => entry.kind === 'gate' && entry.id === bound['instance'] && entry['gate'] === gate);
     const prompted = bound['via'] === 'prompt' && bound['trusted'] === true;
@@ -39,12 +41,6 @@ export function evaluateConsent(input: {
     const print = chain.find((entry) => entry.kind === 'gate' && entry.id === bound['instance']);
     const keys = (print?.['values'] as { key?: unknown } | undefined)?.key;
     if (!Array.isArray(keys) || !keys.includes(binding.key)) return { state: 'refused', reason: 'not-accepted', source: bound };
-  }
-  if (binding?.set !== undefined || binding?.draft !== undefined) {
-    const shown = (chain.find((entry) => entry.kind === 'gate' && entry.id === bound['instance'])?.['values'] ?? {}) as { set?: unknown; draft?: unknown };
-    const accepted = Array.isArray(shown.set) ? (shown.set as string[]) : [];
-    if (binding.set !== undefined && JSON.stringify([...accepted].sort()) !== JSON.stringify([...binding.set].sort())) return { state: 'refused', reason: 'not-accepted', source: bound };
-    if (binding.draft !== undefined && shown.draft !== binding.draft) return { state: 'refused', reason: 'not-accepted', source: bound };
   }
   return { state: 'honoured', source: bound as unknown as AcceptanceEntry, object: (bound['object'] as ArtifactRef | undefined) ?? null };
 }

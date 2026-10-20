@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RouteFixture } from '#testing/fixtures/route-fixture';
-import { checkFixture, CHECK_TASK } from '#testing/fixtures/check-fixture';
+import { checkFixture, CHECK_CONFIG, CHECK_TASK } from '#testing/fixtures/check-fixture';
+import path from 'node:path';
+import { runCheckOnly } from './check-command.ts';
 import { AmbicodeError } from '#util/errors';
 import { SESSION_A } from '#testing/fixtures/ids';
 
@@ -15,6 +17,20 @@ describe('check --name (07-C)', () => {
       await assert.rejects(check({ phase: 'blue' as never }), code('bad-argument'));
       await assert.rejects(check({ name: 'nope' }), code('bad-argument'));
       await assert.rejects(check({ project: 'web' }), code('unknown-project'));
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('an unknown check name lists every configured key and marks the ones with no command', async () => {
+    const nulls = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}" }', 'unit: { all: null, file: null }').replace('lint: { all: "eslint .", file: "eslint {file}" }', 'lint: { all: null, file: null }');
+    const { fx, check } = await checkFixture({ config: nulls });
+    try {
+      await assert.rejects(check({ name: 'pytest' }), (error: unknown) => {
+        assert.ok(error instanceof AmbicodeError);
+        assert.match(error.message, /configured: e2e, format, lint \(no command\), typecheck, unit \(no command\)\./);
+        return true;
+      });
     } finally {
       await fx.dispose();
     }
@@ -55,10 +71,44 @@ describe('check --name (07-C)', () => {
     }
   });
 
-  it('without --file the `all` command runs', async () => {
+  it('--file resolves against the repository: a relative or absolute path inside runs as `src/a.spec.ts`; a path outside is refused', async () => {
     const { fx, start, check, runner } = await checkFixture();
     try {
       await start();
+      await check({ files: ['src/a.spec.ts'] });
+      await check({ files: [path.join(fx.repo.root, 'src/a.spec.ts')] });
+      assert.deepEqual(runner.calls, [["jest 'src/a.spec.ts'"], ["jest 'src/a.spec.ts'"]]);
+      assert.deepEqual((await kinds(fx, 'check')).map((entry) => entry['files']), [['src/a.spec.ts'], ['src/a.spec.ts']]);
+      await assert.rejects(check({ files: ['../elsewhere/x.test.js'] }), code('bad-argument'));
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('--file typed from the shell directory above the repository names the repo file; a path that exists nowhere stays as typed', async () => {
+    const { fx, start, deps, runner } = await checkFixture();
+    try {
+      await start();
+      const above = { ...deps(), runtime: { ...deps().runtime, invokedFrom: path.dirname(fx.repo.root) } };
+      const typed = path.join(path.basename(fx.repo.root), 'src', 'a.spec.ts');
+      const run = (file: string) => runCheckOnly(above, { task: CHECK_TASK, name: 'unit', project: null, files: [file], phase: 'red', approve: [], decline: [] });
+      await run(typed);
+      await run('src/nope.spec.ts');
+      assert.deepEqual(runner.calls[0], ["jest 'src/a.spec.ts'"]);
+      assert.deepEqual((await kinds(fx, 'check'))[0]?.['files'], ['src/a.spec.ts']);
+      assert.deepEqual(runner.calls[1], ["jest 'src/nope.spec.ts'"]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('without --file the `all` command runs once the user approved it', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      assert.equal((await check({ files: [] })).outcome, 'waiting');
+      const [print] = await kinds(fx, 'gate');
+      await fx.engine.advance({ task: CHECK_TASK, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
       await check({ files: [] });
       assert.deepEqual(runner.calls, [['jest']]);
       assert.deepEqual((await kinds(fx, 'check'))[0]?.['files'], []);
@@ -76,6 +126,7 @@ describe('check --name (07-C)', () => {
       assert.ok(result.outcome === 'ran' && !result.proof.proven && result.proof.cause === 'nonzero-exit');
       const limits = await kinds(fx, 'limit');
       assert.deepEqual(limits.map((entry) => [entry['which'], entry['cause'], entry['step']]), [['green-unproven', 'nonzero-exit', 'red']]);
+      assert.deepEqual([limits[0]?.['key'], limits[0]?.['files']], ['app/unit', ['src/a.spec.ts']]);
     } finally {
       await fx.dispose();
     }
@@ -112,8 +163,9 @@ describe('check --name (07-C)', () => {
   });
 
   it('07-C5 the sixth run of a phase in one step refuses check-limit, records the limit once, and standalone has no limit', async () => {
-    const { fx, start, check, runner } = await checkFixture();
+    const { fx, start, check, runner, folder } = await checkFixture();
     try {
+      await folder();
       for (let index = 0; index < 5; index += 1) await check();
       assert.equal((await kinds(fx, 'check')).length, 5, 'standalone runs are not limited');
       await start(); // a fresh route: its window holds none of the standalone entries
@@ -149,7 +201,19 @@ describe('check --name (07-C)', () => {
       const [gate] = await kinds(fx, 'gate');
       assert.deepEqual(gate?.['values'], { key: ['app/e2e'], files: ['src/a.spec.ts'] });
       assert.equal(gate?.['raisedBy'], 'red');
-      assert.match(String(gate?.['question']), /Run app\/e2e on src\/a\.spec\.ts\? \(policy: propose\)/);
+      assert.match(String(gate?.['question']), /Run app\/e2e on src\/a\.spec\.ts\?$/);
+      assert.deepEqual(runner.calls, []);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('raise: false reports waiting and prints no gate, so a code step raises it through the engine', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      assert.deepEqual(await check({ name: 'e2e', raise: false }), { outcome: 'waiting', gate: 'check-only-unauthorized', key: 'app/e2e' });
+      assert.deepEqual(await kinds(fx, 'gate'), []);
       assert.deepEqual(runner.calls, []);
     } finally {
       await fx.dispose();
@@ -184,7 +248,7 @@ describe('check --name (07-C)', () => {
       await start();
       await check({ name: 'e2e' });
       const [print] = await kinds(fx, 'gate');
-      await fx.engine.advance({ task: CHECK_TASK, session: SESSION_A, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
+      await fx.engine.advance({ task: CHECK_TASK, cause: 'gate-hook', answers: [{ gate: 'check-only-unauthorized', option: 'approve', instance: print!.id }], scratchpadDir: fx.scratchpad });
       runner.out = { exitCode: 1, stdout: '  1 failed\n  3 passed\n' };
       assert.equal((await check({ name: 'e2e' })).outcome, 'ran');
       assert.equal((await check({ name: 'e2e' })).outcome, 'ran');
@@ -200,7 +264,7 @@ describe('check --name (07-C)', () => {
     try {
       await start('hook', true, { answers: [{ gate: 'check-only-unauthorized', option: 'approve' }] });
       assert.equal((await check({ name: 'e2e' })).outcome, 'waiting');
-      await fx.engine.advance({ task: CHECK_TASK, session: SESSION_A, cause: 'check', scratchpadDir: fx.scratchpad });
+      await fx.engine.advance({ task: CHECK_TASK, cause: 'check', scratchpadDir: fx.scratchpad });
       assert.equal((await kinds(fx, 'acceptance')).at(-1)?.['via'], 'prompt');
       assert.equal((await check({ name: 'e2e' })).outcome, 'ran');
       assert.equal(runner.calls.length, 1);
@@ -224,8 +288,9 @@ describe('check --name (07-C)', () => {
   });
 
   it('07-K5 standalone propose refuses and writes nothing; session null with an open route refuses session-unbound', async () => {
-    const { fx, start, check } = await checkFixture();
+    const { fx, start, check, folder } = await checkFixture();
     try {
+      await folder();
       await assert.rejects(check({ name: 'e2e' }), code('check-only-unauthorized'));
       assert.deepEqual(await fx.ledger(CHECK_TASK), []);
       await start();

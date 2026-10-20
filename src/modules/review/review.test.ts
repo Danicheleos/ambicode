@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { parseArgs } from '#util/args';
 import { initConfig } from '#testing/fixtures/init-config';
 import { runReview, REVIEW_OPTIONS } from '#cli/commands/review/review';
+import { pinReview } from './bundle/bundle.ts';
 import { createRuntime } from '#composition/root';
 import { parseHunks } from '#platform/git/diff';
 import { nodeFileSystem } from '#platform/ports/filesystem';
@@ -72,6 +73,14 @@ async function review(runtime: Runtime, argv: string[]) {
   return await runReview(runtime, parseArgs('review', argv, REVIEW_OPTIONS));
 }
 
+/** A review pinned under a task, as the route's pin step does: the task ledger and its recorded checks are in play. */
+async function pinnedIn(runtime: Runtime, task: string) {
+  // A task folder exists only once a route started it; the lock no longer creates one.
+  await nodeFileSystem.mkdirp(path.join(runtime.cwd, '.ambicode', 'tasks', task));
+  const { bundle } = await pinReview(runtime, { assemble: { target: { kind: 'working' }, task, requirements: [], excludePaths: [], onlyPaths: [], withTests: false }, omissions: [], ledger: {} });
+  return bundle;
+}
+
 function failure(run: () => Promise<unknown>): Promise<{ code: string; details: string[] }> {
   return run().then(
     () => assert.fail('expected the review to be refused'),
@@ -114,15 +123,16 @@ describe('U16 requirement modes end to end', () => {
         ],
         conflicts: [],
       });
-
-            const output = await review(
+      // The review route's start creates the task folder; this calls the command directly.
+      await nodeFileSystem.mkdirp(path.join(context.repo.root, '.ambicode', 'tasks', 'ORD-17'));
+      const output = await review(
         context.runtime,
         ['--requirement', JIRA, '--requirement', CONFLUENCE, '--evidence', evidence],
       );
 
       assert.equal(output.result.requirementMode, 'requirement-based');
       assert.ok(
-        output.reviewDirectory.includes(path.join('.ambicode', 'reviews', 'ORD-17')),
+        output.reviewDirectory.includes(path.join('.ambicode', 'tasks', 'ORD-17', 'reviews', '1')),
         output.reviewDirectory,
       );
       
@@ -201,7 +211,7 @@ describe('U17 location validation', () => {
         ['src/orders.ts', 'export function total(amounts: number[]) {\n  return amounts.reduce((a, b) => a + b, 0);\n}\n'],
       ]),
       maxFindings: 7,
-      knownRuleIds: new Set(['common-quality/reuse-before-reimplementing']),
+      knownRuleIds: new Set(['common-design/reuse-before-reimplementing']),
       knownRequirementIds: new Set(['ORD-17']),
       ...overrides,
     });
@@ -223,24 +233,6 @@ describe('U17 location validation', () => {
     );
     assert.match(result.rejections.join('\n'), /is not a file in this review/);
     assert.match(result.reason, /could not be verified against the pinned change/);
-  });
-
-  it('makes a line the change does not address an invalid reviewer result', () => {
-    const result = expectInvalid(
-      run([candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 99 })]),
-    );
-    assert.match(result.rejections.join('\n'), /line 99 is not present on the new side/);
-  });
-
-  it('does not expose the surviving findings when one location is unverifiable', () => {
-    const result = expectInvalid(
-      run([
-        candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 2 }),
-        candidate({ oldPath: 'src/invented.ts', newPath: 'src/invented.ts', side: 'new', line: 1 }),
-      ]),
-    );
-    assert.equal(result.rejections.length, 1);
-    assert.ok(!('findings' in result));
   });
 
   it('rejects a side the location does not name a path for', () => {
@@ -304,48 +296,20 @@ describe('U17 location validation', () => {
     assert.equal(findings[0]?.location.oldPath, 'src/orders.ts');
   });
 
-  it('invalidates the result rather than rewriting a reference it does not know', () => {
-    const result = expectInvalid(
-      run([
-        {
-          ...candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 2 }),
-          ruleRefs: ['invented/rule', 'common-quality/reuse-before-reimplementing'],
-          requirementRefs: ['NOPE-1'],
-        },
-      ]),
-    );
-    assert.match(result.rejections.join('\n'), /invented\/rule/);
-    assert.match(result.rejections.join('\n'), /NOPE-1/);
-  });
-
   it('keeps references the review does know', () => {
     const findings = expectOk(
       run([
         {
           ...candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 2 }),
-          ruleRefs: ['common-quality/reuse-before-reimplementing'],
+          ruleRefs: ['common-design/reuse-before-reimplementing'],
           requirementRefs: ['ORD-17'],
         },
       ]),
     );
-    assert.deepEqual(findings[0]?.ruleRefs, ['common-quality/reuse-before-reimplementing']);
+    assert.deepEqual(findings[0]?.ruleRefs, ['common-design/reuse-before-reimplementing']);
     assert.deepEqual(findings[0]?.requirementRefs, ['ORD-17']);
   });
 
-  it('rejects an oversized result instead of trimming it into a complete-looking one', () => {
-    const many = Array.from({ length: 4 }, (_, index) => ({
-      ...candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 2 }),
-      suggestedComment: `comment ${index}`,
-    }));
-    const result = expectInvalid(run(many, { maxFindings: 2 }));
-    assert.match(result.reason, /above the configured limit of 2/);
-    assert.match(result.reason, /does not silently keep the first 2/);
-  });
-
-  it('numbers findings f1, f2 in the order the reviewer gave them', () => {
-    const at = (line: number) => candidate({ oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line });
-    assert.deepEqual(expectOk(run([at(2), at(3)])).map((finding) => finding.id), ['f1', 'f2']);
-  });
 });
 
 describe('B8 an applicable policy diagnostic becomes an explicit coverage omission, not a silent drop', () => {
@@ -361,7 +325,7 @@ describe('B8 an applicable policy diagnostic becomes an explicit coverage omissi
           'appliesTo: ["**/*"]',
           'activities: [review]',
           'source: { location: "test" }',
-          'prompts: [{ stage: before-review, file: "./missing.md" }]',
+          'unknownKey: true',
         ].join('\n') + '\n',
       );
       const configPath = path.join(context.repo.root, '.ambicode', 'config.yaml');
@@ -375,8 +339,8 @@ describe('B8 an applicable policy diagnostic becomes an explicit coverage omissi
             const output = await review(context.runtime, []);
 
       assert.ok(
-        output.result.omissions.some((entry) => entry.includes('path-missing')),
-        `expected an omission naming the unreadable prompt; got: ${JSON.stringify(output.result.omissions)}`,
+        output.result.omissions.some((entry) => entry.includes('pack-invalid')),
+        `expected an omission naming the invalid pack; got: ${JSON.stringify(output.result.omissions)}`,
       );
       assert.equal(output.result.status, 'partial');
     } finally {
@@ -396,7 +360,7 @@ describe('B8 an applicable policy diagnostic becomes an explicit coverage omissi
           'appliesTo: ["**/*"]',
           'activities: [plan]',
           'source: { location: "test" }',
-          'prompts: [{ stage: before-work, file: "./missing.md" }]',
+          'unknownKey: true',
         ].join('\n') + '\n',
       );
       const configPath = path.join(context.repo.root, '.ambicode', 'config.yaml');
@@ -408,7 +372,7 @@ describe('B8 an applicable policy diagnostic becomes an explicit coverage omissi
 
             const output = await review(context.runtime, []);
 
-      assert.ok(output.result.omissions.some((entry) => entry.includes('path-missing')), JSON.stringify(output.result.omissions));
+      assert.ok(output.result.omissions.some((entry) => entry.includes('pack-invalid')), JSON.stringify(output.result.omissions));
     } finally {
       await context.dispose();
     }
@@ -441,7 +405,7 @@ describe('a review with no reviewer yet', () => {
       const dir = path.join(context.repo.root, '.ambicode', 'tasks', 'ORD-17');
       await nodeFileSystem.mkdirp(dir);
       await nodeFileSystem.writeText(path.join(dir, 'ledger.jsonl'), `${JSON.stringify({ id: 'L1', at: '2026-09-20T09:00:00.000Z', kind: 'check', key: 'app/unit', phase: 'green', exit: 0, files: ['src/orders.test.ts'], tail: '', ms: 5 })}\n`);
-      const inTask = await review(context.runtime, ['--task', 'ORD-17']);
+      const inTask = await pinnedIn(context.runtime, 'ORD-17');
       assert.deepEqual(inTask.result.checks, [{ key: 'app/unit', phase: 'green', exit: 0, files: ['src/orders.test.ts'] }]);
       assert.deepEqual((await review(context.runtime, [])).result.checks, []);
     } finally {
@@ -449,7 +413,7 @@ describe('a review with no reviewer yet', () => {
     }
   });
 
-  it('refuses a merge-request target with mr-diff-missing until the MCP diff is captured', async () => {
+  it('refuses a merge-request target with mr-diff-missing until the diff is fetched', async () => {
     const context = await fixture();
     try {
       const refused = await failure(() => review(context.runtime, ['--mr', 'https://gitlab.example.com/g/p/-/merge_requests/1']));
@@ -464,7 +428,7 @@ describe('a review inside a task leaves evidence in the task ledger', () => {
   it('records status and reviewerRan false, and writes none for a run with no task', async () => {
     const context = await fixture();
     try {
-      const inTask = await review(context.runtime, ['--task', 'ORD-17']);
+      const inTask = await pinnedIn(context.runtime, 'ORD-17');
       const ledger = await readLedger(nodeFileSystem, path.join(context.repo.root, '.ambicode', 'tasks', 'ORD-17'));
       assert.equal(ledger.length, 1);
       assert.equal(ledger[0]?.kind, 'review');

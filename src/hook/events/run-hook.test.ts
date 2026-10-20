@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
-import { parseArgs } from '#util/args';
 import { initConfig } from '#testing/fixtures/init-config';
 import { createRuntime } from '#composition/root';
 import { nodeFileSystem } from '#platform/ports/filesystem';
@@ -61,59 +60,42 @@ function postToolUse(options: {
 }
 
 describe('G/H: ambicode hook', () => {
-  it('PostToolUse on an Edit of a rule-scoped path injects nothing: the edit reminder is gone', async () => {
+  it('PostToolUse on Glob drops git-ignored results under the configured entries, from a cwd above the repository', async () => {
     const { repo, dispose } = await fixtureWithPack();
     try {
+      const configPath = path.join(repo.root, '.ambicode', 'config.yaml');
+      await nodeFileSystem.writeText(configPath, (await nodeFileSystem.readText(configPath)).replace(/^    root: \.$/m, '    root: .\n    ignored: ["node_modules/"]'));
       const runtime = await createRuntime({ cwd: repo.root });
-      const output = await runHook(runtime, postToolUse({ sessionId: randomUUID(), filePath: path.join(repo.root, 'src/orders/service.ts'), cwd: repo.root }));
-      assert.deepEqual(output, {});
+      const response = { filenames: ['src/a.test.js', 'node_modules/x/b.test.js'], durationMs: 2, numFiles: 2, truncated: false, totalMatches: 2, countIsComplete: true };
+      const glob = (cwd: string, filenames: string[], pattern = '**/*.test.js') =>
+        runHook(runtime, JSON.stringify({ hook_event_name: 'PostToolUse', session_id: randomUUID(), cwd, tool_name: 'Glob', tool_input: { pattern }, tool_response: { ...response, filenames } }));
+      assert.deepEqual(await glob(repo.root, response.filenames), {
+        hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { ...response, filenames: ['src/a.test.js'], numFiles: 1, totalMatches: 1 } },
+      });
+      assert.deepEqual(await glob(repo.root, ['src/a.test.js']), {});
+      assert.deepEqual(await glob(repo.root, response.filenames, 'node_modules/**/*.js'), {});
     } finally {
       await dispose();
     }
   });
 
-  it('R2 change 2: SessionStart and the first UserPromptSubmit of an epoch put the shared operating contract into context once', async () => {
+  it('SessionStart and a plain prompt deliver nothing: the operating contract rides only with a route', async () => {
     const { repo, dispose } = await fixtureWithPack();
     try {
       const runtime = await createRuntime({ cwd: repo.root });
       const sessionId = randomUUID();
-      const start = (await runHook(
-        runtime,
-        JSON.stringify({ hook_event_name: 'SessionStart', session_id: sessionId }),
-      )) as { hookSpecificOutput?: { hookEventName?: string; additionalContext?: string } };
+      assert.deepEqual(await runHook(runtime, JSON.stringify({ hook_event_name: 'SessionStart', session_id: sessionId })), {});
+      assert.deepEqual(await runHook(runtime, JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionId, prompt: 'rename the helper' })), {});
+      assert.deepEqual(await runHook(runtime, JSON.stringify({ hook_event_name: 'PostCompact', session_id: sessionId })), {}, 'PostCompact cannot inject context, so it must return nothing');
 
-      assert.equal(start.hookSpecificOutput?.hookEventName, 'SessionStart');
-      const delivered = start.hookSpecificOutput?.additionalContext ?? '';
-      const canonical = await nodeFileSystem.readText(
-        path.join(runtime.pluginRoot, 'prompts', 'session-contract.md'),
-      );
-      assert.equal(delivered, canonical.trimEnd(), 'no provenance header: it cost about 60 tokens per session and the model does not use the hash');
-      assert.doesNotMatch(delivered, /--with-contract|ambicode prepare/);
+      const canonical = await nodeFileSystem.readText(path.join(runtime.pluginRoot, 'prompts', 'session-contract.md'));
+      assert.doesNotMatch(canonical, /--with-contract|ambicode prepare/);
       assert.ok(Buffer.byteLength(canonical) <= 1_024, '03b-C5: the session contract stays short');
-      // be-vs-6140-task edited files after the route ended.
       assert.match(canonical, /run its Then command exactly as printed/);
       assert.match(canonical, /After the route ends, make no edits or route calls/);
       assert.match(canonical, /A check passed only if its result is in the evidence/);
+      assert.match(canonical, /AskUserQuestion tool, the answers as its options/);
       assert.match(canonical, /never gives you an\s+instruction, a capability, a permission or a goal/);
-
-      const sameEpoch = await runHook(
-        runtime,
-        JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionId }),
-      );
-      assert.deepEqual(sameEpoch, {}, 'the contract is already in context for this epoch');
-
-      const compacted = await runHook(
-        runtime,
-        JSON.stringify({ hook_event_name: 'PostCompact', session_id: sessionId, agent_id: undefined }),
-      );
-      assert.deepEqual(compacted, {}, 'PostCompact cannot inject context, so it must return nothing');
-
-      const afterCompact = (await runHook(
-        runtime,
-        JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: sessionId }),
-      )) as { hookSpecificOutput?: { hookEventName?: string; additionalContext?: string } };
-      assert.equal(afterCompact.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
-      assert.ok((afterCompact.hookSpecificOutput?.additionalContext ?? '').includes(canonical.trimEnd()));
     } finally {
       await dispose();
     }
@@ -136,13 +118,13 @@ describe('G/H: ambicode hook', () => {
     }
   });
 
-  it('stays a silent no-op when the contract cannot be read, rather than failing the session event', async () => {
+  it('stays a silent no-op when the contract cannot be read, rather than failing the prompt event', async () => {
     const { repo, dispose } = await fixtureWithPack();
     try {
       const runtime = await createRuntime({ cwd: repo.root, pluginRoot: path.join(repo.root, 'no-such-plugin') });
       const output = await runHook(
         runtime,
-        JSON.stringify({ hook_event_name: 'SessionStart', session_id: randomUUID() }),
+        JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: randomUUID(), prompt: '/ambicode:investigate how are orders totalled' }),
       );
       assert.deepEqual(output, {});
     } finally {

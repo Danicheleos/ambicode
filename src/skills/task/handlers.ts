@@ -1,20 +1,25 @@
 import path from 'node:path';
-import { touchedSet, captureBaseline } from '#modules/checks/workspace/baseline';
+import { openWorkspace } from '#modules/config/workspace';
+import { baselineIn, touchedSet, captureBaseline } from '#modules/checks/workspace/baseline';
 import { evaluateReview } from '#modules/checks/review-evaluation';
 import { ReviewResult } from '#types/modules/review';
 import { estimateReview, renderEstimate } from '#modules/review/bundle/estimate';
-import { buildChain, currentIn } from '#harness/engine/fold';
+import { baselineTree } from '#modules/review/bundle/bundle';
+import { snapshotTree } from '#modules/review/snapshot/target';
+import { openRepository } from '#platform/git/open';
+import { buildChain, currentIn, isGreen } from '#harness/engine/fold';
 import { onGatePrint } from '#harness/gates/gates';
-import { chainEntries, configOf, isResult, projectOf } from '../common.ts';
+import { chainEntries } from '../common.ts';
 import { briefOf } from '../brief.ts';
 import { isAmbicodeError } from '#util/errors';
-import { buildReport } from '#modules/evidence/report/report';
-import type { BaselineEntryFields, ReviewEntry } from '#types/modules/checks';
+import { runnableChecks } from '#modules/checks/run/check-command';
+import { runFormat } from '#modules/checks/run/format';
+import { runApprovedChecks } from '#modules/checks/run/approved';
+import { GATE as CHECK_GATE, type ReviewEntry } from '#types/modules/checks';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { Handler, HandlerInput, HandlerResult } from '#types/harness';
 
 const MAX_START_BYTES = 4096;
-const MAX_REPORT_BYTES = 3072;
 
 const cutTo = (text: string, bytes: number, rest: string): string => {
   if (Buffer.byteLength(text) <= bytes) return text;
@@ -30,17 +35,18 @@ async function readResult(input: HandlerInput, review: LedgerEntry): Promise<Rev
   return parsed?.success === true ? parsed.data : null;
 }
 
-const baselineIn = (chain: readonly LedgerEntry[]): BaselineEntryFields | null => {
-  const entry = chain.findLast((candidate) => candidate.kind === 'baseline');
-  return entry === undefined ? null : { head: (entry['head'] as string | null) ?? null, dirty: (entry['dirty'] as BaselineEntryFields['dirty']) ?? [] };
-};
+/** Every project's runnable checks: a repository may have none, and then no step waits for a check. */
+async function runnableByProject(input: HandlerInput) {
+  const workspace = await openWorkspace(input.runtime);
+  return Promise.all(workspace.config.projects.map(async (project) => ({ project, runnable: await runnableChecks(workspace, project) })));
+}
 
 export const TASK_HANDLERS: Readonly<Record<string, Handler>> = {
   'task.start': async (input) => {
     const read = await input.ledger.read();
     const { planPath, iteration, iterations, brief } = await briefOf(input, read.state === 'ok' ? read.entries : []);
+    if (iteration > iterations) return { state: 'ok', payload: `Every iteration of ${planPath ?? 'the plan'} is done (${iterations}).`, record: { planPath, iterations }, exit: 'iterations-complete' };
     const record = { planPath, iteration, iterations };
-    if (iteration > iterations) return { state: 'ok', payload: `Every iteration of ${planPath ?? 'the plan'} is done (${iterations}).`, record, exit: 'iterations-complete' };
     const head = `Task ${input.view.task} · iteration ${iteration} of ${iterations} · plan: ${planPath ?? 'none (the request is the brief)'}`;
     return { state: 'ok', payload: cutTo(brief === null ? head : `${head}\n\n${brief}`, MAX_START_BYTES, `[cut: read ${planPath ?? 'the plan'}]`), record };
   },
@@ -48,19 +54,36 @@ export const TASK_HANDLERS: Readonly<Record<string, Handler>> = {
   'checks.baseline': async (input) => {
     if ((await chainEntries(input)).some((entry) => entry.kind === 'baseline')) return { state: 'ok', payload: null };
     const baseline = await captureBaseline(input.runtime);
-    await input.ledger.append({ kind: 'baseline', route: input.view.routeId, ...baseline });
+    const runnable = (await runnableByProject(input)).reduce((sum, entry) => sum + entry.runnable.length, 0);
+    const { git } = await openRepository(input.runtime);
+    await input.ledger.append({ kind: 'baseline', route: input.view.routeId, ...baseline, runnable, tree: await snapshotTree(input.runtime.fs, git) });
     const dirty = baseline.dirty.length === 0 ? '' : ` ${baseline.dirty.length} file(s) already changed stay out of this task's review.`;
     return { state: 'ok', payload: `Baseline: HEAD ${baseline.head?.slice(0, 12) ?? 'none (unborn branch)'}.${dirty}` };
   },
 
-  /** e-cLRPPf: with every check null, red cannot be recorded and the model edited production code before the route ended no-red. */
-  'checks.preflight': async (input) => {
-    const project = await projectOf(input, await configOf(input));
-    if (isResult(project)) return project;
-    const runnable = Object.values(project.checks).some((check) => check.all !== null || check.file !== null);
-    if (runnable) return { state: 'ok', payload: null };
-    const detail = `no-check: project "${project.id}" has no check with a configured command, so no failing test can be recorded`;
-    return { state: 'ok', payload: `${detail}. Configure one in .ambicode/config.yaml, then start the task again.`, exit: 'blocked', exitDetail: detail };
+  'checks.runnable': async (input) => {
+    // Every project, never `projectOf`: a review spans the repository, and a project question here stopped multi-project reviews.
+    const forms = (entry: { all: boolean; file: boolean; approval: { file: boolean; all: boolean } }): string =>
+      [entry.file ? `--file ${entry.approval.file ? 'needs approval' : 'runs freely'}` : '', entry.all ? `all ${entry.approval.all ? 'needs approval' : 'runs freely'}` : ''].filter(Boolean).join(', ');
+    const lines: string[] = [];
+    for (const { project, runnable } of await runnableByProject(input)) {
+      if (runnable.length > 0) lines.push(`Project ${project.id}: ${runnable.map((entry) => `${entry.key} (${forms(entry)})`).join(', ')}.`);
+    }
+    return { state: 'ok', payload: lines.length === 0 ? 'No check has a command configured: run no tests; the report states that nothing was verified by execution.' : lines.join('\n') };
+  },
+
+  /** Formatting the touched files is a fact of the change, not a model choice; an approval-needing format raises the same question as a check, and the answer re-runs this step. */
+  'checks.format': async (input) => {
+    const waiting: { key: string; files: string[] }[] = [];
+    await runFormat({ runtime: input.runtime, session: input.view.session, context: input.context, ledger: input.ledger }, { task: input.view.task, waiting });
+    if (waiting.length === 0) return { state: 'ok', payload: null };
+    return { state: 'raise', gate: CHECK_GATE, values: { key: waiting.map((entry) => entry.key), files: waiting.flatMap((entry) => entry.files) } };
+  },
+
+  /** An answered check question runs here, once the step that raised it is behind the route; the entry it writes is the route's evidence. */
+  'checks.approved': async (input) => {
+    await runApprovedChecks({ runtime: input.runtime, session: input.view.session, context: input.context, ledger: input.ledger }, { task: input.view.task });
+    return { state: 'ok', payload: null };
   },
 
   /** 07-V1 on the latest review; the route's onFail turns `review-findings` into the revise to fix. */
@@ -74,21 +97,22 @@ export const TASK_HANDLERS: Readonly<Record<string, Handler>> = {
       : { state: 'ok', payload: null };
   },
 
-  'task.report': async (input) => {
-    const chain = await chainEntries(input);
-    const head = chain.find((entry) => entry.kind === 'route' && entry.id === input.view.routeId);
-    const current = input.def === undefined || head === undefined ? undefined : currentIn(input.def, buildChain(chain, head));
-    const report = buildReport(chain, current === undefined ? {} : { current });
-    const text = `${report.evidence}\n${report.notVerified}\n<!-- ambicode report ${report.hash} -->`;
-    return { state: 'ok', payload: cutTo(text, MAX_REPORT_BYTES, `[cut: \`report --task ${input.view.task}\` prints all of it]`) };
+  /** A route whose last check is red did not do its iteration, however it got here: it ends blocked and the next start redoes it. */
+  'task.verdict': async (input) => {
+    const last = (await chainEntries(input)).findLast((entry) => entry.kind === 'check');
+    if (last === undefined || isGreen(last)) return { state: 'ok', payload: null };
+    return { state: 'ok', payload: null, exit: 'blocked', exitDetail: `the last check (${String(last['key'])}) is red, exit ${String(last['exit'])}: this iteration is not done` };
   },
+
+  /** The route's own end for an iteration with more to come: the engine opens the next route on this task. */
+  'task.continue': async () => ({ state: 'ok', payload: null, exit: 'done', restart: true }),
 };
 
 onGatePrint('review-offer', async ({ runtime, task, chain }) => {
   try {
     const baseline = baselineIn(chain);
     const preexisting = baseline === null ? [] : (await touchedSet(runtime, baseline)).preexisting;
-    const estimate = await estimateReview(runtime, { runtime, target: { kind: 'working' }, requirements: [], task, preexisting });
+    const estimate = await estimateReview(runtime, { runtime, target: { kind: 'working' }, requirements: [], task, preexisting, baseTree: baselineTree(chain) });
     return { line: renderEstimate(estimate) };
   } catch (error) {
     return { line: `Review estimate unavailable: ${isAmbicodeError(error) ? error.code : 'an unexpected error'}.` };

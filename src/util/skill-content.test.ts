@@ -99,18 +99,13 @@ describe('P2.2/P2.3 shipped skill content', () => {
     }
   });
 
-  it('03-I4: no skill, reference or doc names the deleted shared resources, and each requirements body carries the envelope inline', async () => {
+  it('03-I4: no skill, reference or doc names the deleted shared resources', async () => {
     await assert.rejects(readFile(path.join(SKILLS_DIR, 'shared', 'requirements-mcp.md'), 'utf8'));
     await assert.rejects(readFile(path.join(SKILLS_DIR, 'shared', 'prepare-output.md'), 'utf8'));
-    const bodies = ['task/SKILL.md', 'review/SKILL.md', 'plan/SKILL.md', 'investigate/SKILL.md', 'rules/SKILL.md', 'review/references/requirements.md'];
+    const bodies = ['task/SKILL.md', 'review/SKILL.md', 'plan/SKILL.md', 'investigate/SKILL.md', 'rules/SKILL.md'];
     for (const relative of bodies) {
       const content = await readFile(path.join(SKILLS_DIR, relative), 'utf8');
       assert.doesNotMatch(content, /skills\/shared|requirements-mcp|prepare-output|shared file/, `${relative} still points at a deleted shared file`);
-    }
-    for (const relative of ['review/references/requirements.md']) {
-      const content = await readFile(path.join(SKILLS_DIR, relative), 'utf8');
-      assert.match(content, /requirements\.mcps/, `${relative} binds the server list inline`);
-      assert.match(content, /--evidence -/, `${relative} pipes the envelope`);
     }
   });
 
@@ -131,7 +126,7 @@ describe('P2.2/P2.3 shipped skill content', () => {
     }
   });
 
-  it('03b-N9: the read step answers with citations and treats the map as leads, and saves the answer as the investigation note', async () => {
+  it('03b-N9: the read step answers with citations and treats the map as leads, and has the final message saved as the investigation note by the Stop hook', async () => {
     const read = await readFile(path.join(repositoryRoot, 'routes', 'investigate', 'read.md'), 'utf8');
     assert.match(read, /`path:line`/);
     assert.match(read, /leads, not answers/);
@@ -141,10 +136,12 @@ describe('P2.2/P2.3 shipped skill content', () => {
     assert.match(read, /naming that assumption/);
     assert.match(read, /similar features the request does not name/);
     assert.match(read, /not in the code, say so/, '03b-N14: a missing premise ends the search');
-    assert.match(read, /\{cli\} note save --task \{task\} --kind investigation/);
+    assert.match(read, /Give the answer once, as your final message: it is saved as the investigation note/);
+    assert.doesNotMatch(read, /note save/);
     assert.doesNotMatch(read, /route next|\{cli\} (find|refs)/);
-    // 07-I1 adds one Diagnostics sentence.
-    assert.ok(read.replace(/^Diagnostics .*\n/m, '').length <= 700);
+    // 07-I1 adds one Diagnostics sentence. Raised from 700 (693 B) for the full-path citation wording (investigate x5:
+    // 15/15 with it, bare-name revisions without it); to be cut back in the optimization phase.
+    assert.ok(read.replace(/^Diagnostics .*\n/m, '').length <= 780);
     assert.equal(existsSync(path.join(repositoryRoot, 'routes', 'investigate', 'write.md')), false);
   });
 
@@ -165,17 +162,20 @@ describe('P2.2/P2.3 shipped skill content', () => {
 
   it('06-S1/06-S2: plan stays within 2,560 bytes, is user-invoked only and may write only its plan body', async () => {
     const plan = await readFile(path.join(SKILLS_DIR, 'plan', 'SKILL.md'), 'utf8');
-    assert.ok(Buffer.byteLength(plan) <= 2560, `${Buffer.byteLength(plan)} bytes`);
+    assert.ok(Buffer.byteLength(plan) <= 1800, `${Buffer.byteLength(plan)} bytes`);
     const fm = frontmatter(plan, 'plan/SKILL.md');
     assert.equal(fm['disable-model-invocation'], true);
     assert.equal(requiredString(fm, 'allowed-tools', 'plan/SKILL.md'), 'Read, Grep, Glob, Bash(node *ambicode.mjs*), Write(.ambicode/tasks/*/steps/plan-body.md)');
-    const normalized = plan.replace(/\s+/g, ' ');
-    for (const judgment of [/material versus routine/i, /reuse over new/i, /independently reviewable iterations/i]) assert.match(normalized, judgment);
+    // The judgments live in the step messages the route delivers; the SKILL.md body must not carry them a second time.
+    const steps = await readFile(path.join(repositoryRoot, 'routes', 'plan', 'design.md'), 'utf8');
+    for (const judgment of [/material when/i, /reuse over new/i, /independently reviewable iterations/i]) {
+      assert.match(steps.replace(/\s+/g, ' '), judgment);
+      assert.doesNotMatch(plan, judgment);
+    }
   });
 
   it('07-R7: task\'s write step holds its single note-writing boundary, separate from investigate\'s and plan\'s', async () => {
-    const write = await readFile(path.join(repositoryRoot, 'routes', 'task', 'write.md'), 'utf8');
-    assert.match(write, /note save --task \{task\} --kind notes --iteration <n>/);
+    assert.doesNotMatch(await readFile(path.join(repositoryRoot, 'routes', 'task', 'write.md'), 'utf8'), /note save/);
     assert.doesNotMatch(await readFile(path.join(SKILLS_DIR, 'task', 'SKILL.md'), 'utf8'), /note save/);
   });
 
@@ -206,12 +206,13 @@ describe('P2.2/P2.3 shipped skill content', () => {
     }
   });
 
-  it('06-S4: plan and its write step name the six iteration fields', async () => {
+  it('06-S4: the design step names the five iteration fields and the SKILL.md does not repeat them, and leave tests to the task route', async () => {
     const plan = await readFile(path.join(SKILLS_DIR, 'plan', 'SKILL.md'), 'utf8');
-    const write = await readFile(path.join(repositoryRoot, 'routes', 'plan', 'write.md'), 'utf8');
-    for (const field of ['Goal', 'Changes', 'Tests', 'Accept', 'Checks', 'Leaves out']) {
-      assert.ok(plan.includes(`*${field}*`), `plan/SKILL.md lacks *${field}*`);
-      assert.ok(write.includes(`*${field}*`), `plan-write.md lacks *${field}*`);
+    const write = await readFile(path.join(repositoryRoot, 'routes', 'plan', 'design.md'), 'utf8');
+    assert.ok(!write.includes('*Tests*'), 'plan/design.md still asks for *Tests*');
+    for (const field of ['Goal', 'Changes', 'Accept', 'Checks', 'Leaves out']) {
+      assert.ok(!plan.includes(`*${field}*`), `plan/SKILL.md repeats *${field}*, which plan/design.md delivers`);
+      assert.ok(write.includes(`*${field}*`), `plan/design.md lacks *${field}*`);
     }
   });
 
@@ -220,9 +221,8 @@ describe('P2.2/P2.3 shipped skill content', () => {
     assert.match(plan, /\bdraft\b/i);
     assert.match(plan, /\baccepted\b/i);
     assert.ok(
-      /never call a plan accepted merely because it was generated/i.test(plan) ||
-        /generated draft.*is not accepted/i.test(plan),
-      'plan/SKILL.md must state that generation alone never counts as acceptance',
+      /accepted means the route recorded Accept/i.test(plan) || /generated draft.*is not accepted/i.test(plan),
+      'plan/SKILL.md must state that only a recorded Accept counts as acceptance',
     );
   });
 
@@ -258,28 +258,13 @@ describe('P2.2/P2.3 shipped skill content', () => {
     assert.ok(plan.includes('node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start plan "<request>" [--requirement <url>]...'));
   });
 
-  it('the canonical shared operating contract states the three-way authority distinction, and never conflates "observed" with "team" (doc 04 P2.4 correction A5)', async () => {
-    const content = await readFile(
-      path.join(repositoryRoot, 'prompts', 'shared-operating-contract.md'),
-      'utf8',
-    );
-    assert.match(content, /`team`.*approved (project )?requirement/is, 'must state that "team" is an approved requirement');
-    assert.match(
-      content,
-      /`observed`.*evidence of existing project practice/is,
-      'must state that "observed" is evidence of existing practice, not an approved requirement',
-    );
-    assert.match(content, /`inherited`.*(baseline )?guidance/is, 'must state that "inherited" is guidance');
-    assert.match(
-      content,
-      /never.*(report|treat).*`observed`.*or.*`inherited`.*(content|guidance|rule).*(as a )?(policy )?violation/is,
-      'must say observed/inherited guidance is never itself a policy violation',
-    );
-    assert.ok(
-      !/`team`\/`observed`/.test(content),
-      'must not conflate "team" and "observed" as if both were approved requirements',
-    );
-    assert.ok(!/suggestedComment|coverageNotes/i.test(content), 'must not carry reviewer-only finding/output vocabulary');
+  it('the reviewer role states the three-way authority distinction, and never conflates "observed" with "team" (doc 04 P2.4 correction A5)', async () => {
+    const content = (await readFile(path.join(repositoryRoot, 'agents', 'reviewer.md'), 'utf8')).replace(/\s+/g, ' ');
+    assert.match(content, /`team` is an approved (project )?requirement/, 'must state that "team" is an approved requirement');
+    assert.match(content, /`observed` is evidence of existing practice, not itself a requirement/, 'must state that "observed" is evidence of existing practice, not an approved requirement');
+    assert.match(content, /`inherited` is (baseline )?guidance/, 'must state that "inherited" is guidance');
+    assert.match(content, /Report an `observed` or `inherited` rule as a violation only when independent .*evidence/, 'must say observed/inherited guidance is never itself a policy violation');
+    assert.ok(!/`team`\/`observed`/.test(content), 'must not conflate "team" and "observed" as if both were approved requirements');
   });
 
   it('points authoring skills at the inline shortlist, not at a second locate call', async () => {
@@ -295,9 +280,9 @@ describe('P2.3 task skill', () => {
     return readFile(path.join(SKILLS_DIR, 'task', 'SKILL.md'), 'utf8');
   }
 
-  it('07-M1 stays within 2,560 bytes, is user-invoked only and keeps its tool grant', async () => {
+  it('07-M1 stays within 1,700 bytes, is user-invoked only and keeps its tool grant', async () => {
     const raw = await task();
-    assert.ok(Buffer.byteLength(raw) <= 2560, `${Buffer.byteLength(raw)} bytes`);
+    assert.ok(Buffer.byteLength(raw) <= 1700, `${Buffer.byteLength(raw)} bytes`);
     const fm = frontmatter(raw, 'task/SKILL.md');
     assert.equal(fm['disable-model-invocation'], true);
     assert.equal(requiredString(fm, 'allowed-tools', 'task/SKILL.md'), 'Read, Grep, Glob, Agent, Edit(**), Write(**), Bash(node *ambicode.mjs*), Bash(git status*), Bash(git diff*)');
@@ -311,9 +296,18 @@ describe('P2.3 task skill', () => {
     for (const usage of [...[...content.matchAll(/```[\s\S]*?```/g)].map((match) => match[0]), hint]) assert.ok(!/--requirements\b/.test(usage), usage);
   });
 
-  it('07-M1 names the four judgments', async () => {
-    const content = (await task()).replace(/\s+/g, ' ');
-    for (const judgment of [/smallest coherent change/i, /reuse before adding/i, /never weaken a test/i, /ask when a finding expands scope/i]) assert.match(content, judgment);
+  it('07-M1 the four judgments are delivered once by the implementer agent and the fix work brief, not repeated in the SKILL.md or the change brief', async () => {
+    const read = (...parts: string[]): Promise<string> => readFile(path.join(repositoryRoot, ...parts), 'utf8');
+    const content = (await task()).replace(/^---[\s\S]*?\n---/, '').replace(/\s+/g, ' ');
+    const agent = await read('agents', 'implementer.md');
+    const works = (await read('routes', 'task', 'change-work.md')) + (await read('routes', 'task', 'fix-work.md'));
+    for (const judgment of [/smallest change/i, /reuse existing code/i, /never weaken/i]) {
+      assert.match(agent, judgment);
+      assert.doesNotMatch(works, judgment);
+      assert.doesNotMatch(content, judgment);
+    }
+    assert.match(works, /outside the brief is the user's call/i);
+    assert.doesNotMatch(content, /outside the brief is the user's call/i);
   });
 
   it('07-M1 states the git boundary with its reason', async () => {
@@ -324,16 +318,17 @@ describe('P2.3 task skill', () => {
     assert.match(requiredString(frontmatter(await task(), 'task/SKILL.md'), 'description', 'task/SKILL.md'), /never commits, pushes, or publishes/i);
   });
 
-  it('07-M1 asks for Done and Remaining in prose and the generated sections as printed', async () => {
-    const content = (await task()).replace(/\s+/g, ' ');
-    assert.match(content, /\*\*Done\*\*/);
-    assert.match(content, /\*\*Remaining\*\*/);
-    assert.match(content, /generated Evidence and Not verified sections, exactly as the report step prints them/);
+  it('07-M1 the write step asks for Done in prose and the generated Checks, Review and Not verified facts as printed, with no Evidence block; the SKILL.md leaves it to the step', async () => {
+    const write = (await readFile(path.join(repositoryRoot, 'routes', 'task', 'write.md'), 'utf8')).replace(/\s+/g, ' ');
+    assert.match(write, /\*\*Done\*\*/);
+    assert.match(write, /the facts below copied as printed \(Checks, Review, Not verified;/);
+    assert.doesNotMatch(write, /Evidence|\*\*Remaining\*\*/);
+    assert.doesNotMatch(await task(), /\*\*Done\*\*|\*\*Remaining\*\*/);
   });
 
   it('07-M1 has the fallback start line and no LSP or prepare', async () => {
     const content = await task();
-    assert.ok(content.includes('node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start task "<request>" [--requirement <url>]... [--plan <file>] [--from-draft <file>]'));
+    assert.ok(content.includes('node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start task "<request>" [--requirement <url>]... [--plan <file>]'));
     assert.doesNotMatch(content, /\bLSP\b|findReferences|\bprepare\b/);
   });
 });
@@ -344,7 +339,6 @@ describe('P2.3 task skill', () => {
  */
 async function emittedErrorCodes(): Promise<Set<string>> {
   const DYNAMIC: Record<string, string[]> = {
-    'modules/review/snapshot/remote-target.ts': ['provider-unsupported', 'provider-resolve-failed', 'provider-fetch-failed'],
     // A handler's failure code passes through; the codes themselves are raised, and documented, where the handler raises them.
     'harness/engine/engine.ts': [],
     'harness/engine/execute.ts': [],
@@ -373,8 +367,10 @@ describe('F3 documented outcomes', () => {
     const codes = await emittedErrorCodes();
     assert.ok(codes.size > 40, `expected the whole set of codes, found ${codes.size}`);
     let documentation = '';
-    for (const file of await readdir(SKILLS_DIR, { recursive: true })) {
-      if (file.endsWith('.md')) documentation += await readFile(path.join(SKILLS_DIR, file), 'utf8');
+    for (const root of [SKILLS_DIR, path.join(repositoryRoot, 'agents')]) {
+      for (const file of await readdir(root, { recursive: true })) {
+        if (file.endsWith('.md')) documentation += await readFile(path.join(root, file), 'utf8');
+      }
     }
     const missing = [...codes].filter((code) => !documentation.includes(`\`${code}\``)).sort();
     assert.deepEqual(missing, [], 'an agent that meets an undocumented code has nothing to act on but the message');
@@ -390,14 +386,20 @@ describe('F3 documented outcomes', () => {
   });
 });
 
+describe('review outcomes that are not AmbicodeErrors', () => {
+  it('documents invalid-output, brief-failed and review-missing, which the emitted-code scan cannot see', async () => {
+    const outcomes = await readFile(path.join(SKILLS_DIR, 'review', 'references', 'outcomes.md'), 'utf8');
+    for (const code of ['invalid-output', 'brief-failed', 'review-missing']) assert.ok(outcomes.includes(`\`${code}\``), `${code} is not documented in outcomes.md`);
+  });
+});
+
 describe('07-M2 task outcomes', () => {
   it('07-M2: review outcomes document every code the task commands add, each as a backticked code', async () => {
     const outcomes = await readFile(path.join(SKILLS_DIR, 'review', 'references', 'outcomes.md'), 'utf8');
     const emitted = await emittedErrorCodes();
-    for (const code of ['check-limit', 'check-only-unauthorized', 'baseline-missing', 'review-not-accepted', 'format-unconfigured', 'ambiguous-project', 'bad-argument']) {
+    for (const code of ['check-limit', 'check-only-unauthorized', 'baseline-missing', 'ambiguous-project', 'bad-argument']) {
       assert.ok(outcomes.includes(`\`${code}\``), `${code} is not documented in outcomes.md`);
-      // format-unconfigured is printed with exit 0, not raised.
-      if (code !== 'format-unconfigured') assert.ok(emitted.has(code), `${code} is no longer raised by the CLI`);
+      assert.ok(emitted.has(code), `${code} is no longer raised by the CLI`);
     }
   });
 });
@@ -417,22 +419,37 @@ describe('F7 rules confirmation gate', () => {
 });
 
 describe('09-R3/09-W1: the init skill and the init route steps', () => {
-  it('09-R3: the init body stays within 1,536 bytes, runs the scaffold and config validate, and may write only the config', async () => {
+  it('09-R3: the init body stays within 1,536 bytes, runs the scaffold, config packs and config validate, and may write only the config and rule drafts', async () => {
     const content = await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8');
     const fm = frontmatter(content, 'init/SKILL.md');
     const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
     assert.ok(Buffer.byteLength(body) <= 1536, `${Buffer.byteLength(body)} bytes`);
     assert.match(body, /skills\/init\/scripts\/scaffold\.mjs/);
     assert.match(body, /config validate/);
+    assert.match(body, /config packs/);
+    assert.match(body, /route start rules/);
+    assert.doesNotMatch(body, /`rules` \(|ruleSources/, 'init writes no rule into the config');
     assert.equal(fm['disable-model-invocation'], true);
     const tools = requiredString(fm, 'allowed-tools', 'init/SKILL.md');
     assert.match(tools, /Write\(\.ambicode\/config\.yaml\)/);
-    assert.doesNotMatch(tools, /Edit|Write(?!\(\.ambicode\/config\.yaml\))/);
+    assert.match(tools, /Write\(\.ambicode\/policies\/drafts\/\*\*\)/);
+    assert.doesNotMatch(tools.replace(/Write\(\.ambicode\/(config\.yaml|policies\/drafts\/\*\*)\)/g, ''), /Edit|Write/);
   });
 
   it('the scout agent is internal to init and may not write files', async () => {
     const fm = frontmatter(await readFile(path.join(repositoryRoot, 'agents', 'scout.md'), 'utf8'), 'agents/scout.md');
     assert.equal(fm['name'], 'scout');
     assert.doesNotMatch(requiredString(fm, 'tools', 'agents/scout.md'), /Write|Edit/);
+  });
+
+  it('the implementer agent is internal to the task route, runs checks only through the check command and ends on the report format the write step reads', async () => {
+    const text = await readFile(path.join(repositoryRoot, 'agents', 'implementer.md'), 'utf8');
+    const fm = frontmatter(text, 'agents/implementer.md');
+    assert.equal(fm['name'], 'implementer');
+    assert.match(requiredString(fm, 'description', 'agents/implementer.md'), /never by a natural-language request/);
+    assert.equal(requiredString(fm, 'tools', 'agents/implementer.md'), 'Read, Grep, Glob, Edit, Write, Bash');
+    const body = text.replace(/\s+/g, ' ');
+    for (const rule of [/only through the `check` command/, /never commit, push or publish/, /never weaken or delete a test/i, /green check is your last tool call/, /do not read the ledger or any other file under `\.ambicode\/tasks\/`/, /relative to the repository root, never absolute/, /Changed:/, /Checks:/, /Gaps:/]) assert.match(body, rule);
+    assert.ok(text.length < 2500, `${text.length} bytes`);
   });
 });

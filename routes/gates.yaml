@@ -4,7 +4,7 @@ requirements-not-captured-twice:
   default: "continue without"
   policy: { review: stop }
 check-only-unauthorized:
-  question: "Run {key} on {files}? (policy: propose)"
+  question: "Run {key} on {files|the whole project}?"
   options: [approve, decline]
   default: decline
   acting: [approve]
@@ -14,7 +14,7 @@ review-again:
   options: [run, skip]
   default: skip
   acting: [run]
-  onAnswer: { run: "revise review-cmd" }
+  onAnswer: { run: "revise brief" }
   repeat: 2
 project-ambiguous:
   question: "Two projects match. Which one?"

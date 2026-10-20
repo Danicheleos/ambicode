@@ -1,4 +1,5 @@
-import { openWorkspace, projectForRequest } from '#modules/config/workspace';
+import path from 'node:path';
+import { openWorkspace, projectForRequest, toRepositoryRelative } from '#modules/config/workspace';
 import { resolvePolicyFor } from '#modules/policy/resolve-for';
 import type { ProjectConfig } from '#types/modules/config';
 import type { ResolvedPolicy } from '#types/modules/policy';
@@ -6,12 +7,13 @@ import { cycleEntries, liveHeads } from '#modules/evidence/ledger-chain';
 import { withLedgerLock } from '#platform/ledger/ledger-lock';
 import { resolveTaskDir } from '#modules/evidence/task/task-dir';
 import { AmbicodeError } from '#util/errors';
-import { normalizeRelative } from '#util/paths';
+import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { authorizeCommand, checkApprovalKey } from '../selection/authorize.ts';
 import { runOne, shellQuote } from './run.ts';
 import { GATE, type CheckDeps, type Routed, type CheckOnlyInput, type CheckOnlyOutcome, type CheckEntry } from '#types/modules/checks';
 import type { LedgerEntry, LockedLedger, NoteDeps, TaskDir } from '#types/modules/evidence';
 import type { RouteView } from '#types/harness';
+import type { Workspace } from '#types/composition';
 const CHECK_LIMIT = 5;
 const TAIL_LINES = 40;
 
@@ -36,14 +38,32 @@ export async function routedOf(deps: CheckDeps, task: string): Promise<Routed | 
 }
 
 export const withLedger = <T>(deps: NoteDeps, dir: TaskDir, body: (ledger: LockedLedger) => Promise<T>): Promise<T> =>
-  withLedgerLock(deps.runtime.fs, dir.root, () => deps.runtime.clock.now(), deps.session ?? deps.runtime.ids.writerId(), body);
+  deps.ledger !== undefined ? body(deps.ledger) : withLedgerLock(deps.runtime.fs, dir.root, () => deps.runtime.clock.now(), deps.session ?? deps.runtime.ids.writerId(), body);
 
 /** Commands run in the project root; a repository-relative path names the same file from there. */
-export const projectRelative = (project: ProjectConfig, file: string): string => {
-  const root = normalizeRelative(project.root);
-  const relative = normalizeRelative(file);
-  return root === '' || root === '.' || !relative.startsWith(`${root}/`) ? relative : relative.slice(root.length + 1);
-};
+export const projectRelative = (project: ProjectConfig, file: string): string =>
+  toProjectRelative(normalizeRelative(project.root), file) ?? normalizeRelative(file);
+
+/** The check keys of a project, sorted; `command` is false for a key whose `all` and `file` are both null (it exists but cannot run). */
+const checkKeys = (project: ProjectConfig): { key: string; all: boolean; file: boolean; command: boolean }[] =>
+  Object.keys(project.checks).sort().map((key) => ({ key, all: project.checks[key]!.all !== null, file: project.checks[key]!.file !== null, command: project.checks[key]!.all !== null || project.checks[key]!.file !== null }));
+
+/** The key whose command changes files: formatting is not verification, so it never counts as a runnable check. */
+export const FORMAT_CHECK = 'format';
+
+/** The checks a model may run: those with a command (or, with `form`, with that file/all form), formatting left out. */
+export const runnableKeys = (project: ProjectConfig, form: 'command' | 'file' = 'command'): ReturnType<typeof checkKeys> => checkKeys(project).filter((entry) => entry[form] && entry.key !== FORMAT_CHECK);
+
+/** What `check` will do with each runnable check: the same decision, so the listing cannot promise a run that is refused. `approval` says per form whether a run needs the user. */
+export async function runnableChecks(workspace: Workspace, project: ProjectConfig): Promise<(ReturnType<typeof checkKeys>[number] & { approval: { file: boolean; all: boolean } })[]> {
+  const policy = await resolvePolicyFor({ workspace, project, activity: 'task', paths: [] });
+  const listed: (ReturnType<typeof checkKeys>[number] & { approval: { file: boolean; all: boolean } })[] = [];
+  for (const entry of runnableKeys(project)) {
+    const kindOf = (form: 'file' | 'all') => authorizeCommand({ policy, commandId: entry.key, approvalKey: checkApprovalKey(project.id, entry.key), approvals: new Set(), form }).kind;
+    if (kindOf('file') !== 'refused') listed.push({ ...entry, approval: { file: entry.file && kindOf('file') === 'needs-approval', all: entry.all && kindOf('all') === 'needs-approval' } });
+  }
+  return listed;
+}
 
 const stepOf = (view: RouteView): string => (view.position === 'complete' ? 'complete' : view.position);
 
@@ -56,7 +76,7 @@ const keyOf = (entry: LedgerEntry): readonly unknown[] => {
  * One consent check and one `declined` writer for a `propose` key (07-K2 … 07-K4): honoured runs; a bound or typed
  * decline declines; otherwise a typed `--approve` records `acting-needs-human` and the gate is raised again.
  */
-export async function consentForKey(
+async function consentForKey(
   deps: CheckDeps,
   routed: Routed,
   input: { key: string; files: readonly string[]; approve: readonly string[]; decline: readonly string[]; raisedBy?: string; raise?: boolean },
@@ -67,7 +87,9 @@ export async function consentForKey(
   const source = consent.source;
   const prints = (await deps.context!.entries(view.task)).filter((entry) => entry.kind === 'gate' && entry['gate'] === GATE && view.chainIds.includes(String(entry['route'])));
   const forKey = prints.filter((entry) => keyOf(entry).includes(input.key));
-  const boundDecline = source !== null && (source.kind === 'declined' || source.kind === 'default-taken') && source['reason'] !== 'acting-needs-human'
+  // The gate hook records a decline as an acceptance of the option `decline`; consent calls it not-accepted.
+  const answered = source !== null && (source.kind === 'declined' || source.kind === 'default-taken' || (source.kind === 'acceptance' && consent.reason === 'not-accepted'));
+  const boundDecline = answered && source['reason'] !== 'acting-needs-human'
     && (forKey.some((print) => print.id === source['instance']) || source['key'] === input.key);
   return withLedger(deps, dir, async (ledger) => {
     const instance = forKey.at(-1)?.id ?? null;
@@ -88,13 +110,13 @@ export async function consentForKey(
   });
 }
 
-/** `forbid` and undeclared refuse with a `check-forbidden` limit in route mode; standalone `propose` refuses (07-K1, 07-K5). */
+/** `forbid` refuses with a `check-forbidden` limit in route mode; standalone `propose` refuses (07-K1, 07-K5). */
 export async function authorizeKey(
   deps: CheckDeps,
   routed: Routed | null,
-  input: { policy: ResolvedPolicy; commandId: string; key: string; files: readonly string[]; approve: readonly string[]; decline: readonly string[] },
+  input: { policy: ResolvedPolicy; commandId: string; key: string; form: 'file' | 'all'; files: readonly string[]; approve: readonly string[]; decline: readonly string[]; raise?: boolean },
 ): Promise<'allowed' | 'declined' | 'waiting'> {
-  const authorization = authorizeCommand({ policy: input.policy, commandId: input.commandId, approvalKey: input.key, approvals: new Set() });
+  const authorization = authorizeCommand({ policy: input.policy, commandId: input.commandId, approvalKey: input.key, approvals: new Set(), form: input.form });
   if (authorization.kind === 'allowed') return 'allowed';
   if (authorization.kind === 'refused') {
     if (routed !== null) {
@@ -113,7 +135,7 @@ async function limitReached(deps: CheckDeps, routed: Routed, phase: string): Pro
   const runs = window.filter((entry) => entry.kind === 'check' && entry['phase'] === phase).length;
   if (runs < CHECK_LIMIT) return false;
   if (!window.some((entry) => entry.kind === 'limit' && entry['which'] === 'check')) {
-    await withLedger(deps, routed.dir, (ledger) => ledger.append({ kind: 'limit', route: view.routeId, which: 'check', count: CHECK_LIMIT, step: stepOf(view) }));
+    await withLedger(deps, routed.dir, (ledger) => ledger.append({ kind: 'limit', route: view.routeId, which: 'check', count: CHECK_LIMIT, step: stepOf(view), phase }));
   }
   return true;
 }
@@ -121,41 +143,56 @@ async function limitReached(deps: CheckDeps, routed: Routed, phase: string): Pro
 /** `{file}` becomes the quoted files, space-joined: one run, one exit, one ledger entry for the whole selection. */
 export const commandFor = (template: string, files: readonly string[]): string => template.replaceAll('{file}', files.map(shellQuote).join(' '));
 
+async function repositoryFile(workspace: Workspace, file: string): Promise<string> {
+  let found = await toRepositoryRelative(workspace, file);
+  const { runtime, repositoryRoot } = workspace;
+  // `cwd` moves into the task's repository, so a path typed from the shell's directory (`repo/src/a.js`) is read from there.
+  if (runtime.invokedFrom !== undefined && !(await runtime.fs.exists(path.join(repositoryRoot, found)))) {
+    const typed = await toRepositoryRelative({ ...workspace, runtime: { ...runtime, cwd: runtime.invokedFrom } }, file);
+    if (await runtime.fs.exists(path.join(repositoryRoot, typed))) found = typed;
+  }
+  if (found === '' || found === '..' || found.startsWith('../')) throw badArgument(`--file ${file} is outside the repository.`, 'file');
+  return found;
+}
+
 export async function runCheckOnly(deps: CheckDeps, input: CheckOnlyInput): Promise<CheckOnlyOutcome> {
   if (input.phase !== 'red' && input.phase !== 'green') throw badArgument('"check" needs --phase red|green.', 'phase');
 
   const workspace = await openWorkspace(deps.runtime);
-  const project = projectForRequest(workspace.config, input.project, input.files);
+  const files = await Promise.all(input.files.map((file) => repositoryFile(workspace, file)));
+  const project = projectForRequest(workspace.config, input.project, files);
   const spec = project.checks[input.name];
-  const runnable = Object.keys(project.checks).filter((id) => project.checks[id]!.all !== null || project.checks[id]!.file !== null).sort().join(', ') || 'none';
-  if (spec === undefined) throw badArgument(`Project "${project.id}" has no check "${input.name}"; configured: ${runnable}.`, 'name');
-  const template = input.files.length > 0 ? spec.file : spec.all;
+  const configured = checkKeys(project).map((entry) => (entry.command ? entry.key : `${entry.key} (no command)`)).join(', ') || 'none';
+  if (spec === undefined) throw badArgument(`Project "${project.id}" has no check "${input.name}"; configured: ${configured}.`, 'name');
+  const template = files.length > 0 ? spec.file : spec.all;
   if (template === null) {
-    throw badArgument(`Project "${project.id}" check "${input.name}" has no ${input.files.length > 0 ? '`file`' : '`all`'} command, so it cannot run${input.files.length > 0 ? ' on --file' : ' without --file'}.`, input.files.length > 0 ? 'file' : 'name');
+    throw badArgument(`Project "${project.id}" check "${input.name}" has no ${files.length > 0 ? '`file`' : '`all`'} command, so it cannot run${files.length > 0 ? ' on --file' : ' without --file'}.`, files.length > 0 ? 'file' : 'name');
   }
   const routed = await routedOf(deps, input.task);
   if (routed !== null && (await limitReached(deps, routed, input.phase))) {
     throw new AmbicodeError('check-limit', `${CHECK_LIMIT} ${input.phase} checks already ran in this step; nothing was run.`, {
-      details: [`Release: state the gap in the report; $A route next --task ${input.task}`],
+      details: [`Release: state the gap in the report; route next --task ${input.task}`],
     });
   }
 
   // The pack's commandPolicy names the check by its config name (`unit`, `e2e`), so the check name is the command id.
   const key = checkApprovalKey(project.id, input.name);
-  const policy = await resolvePolicyFor({ workspace, project, activity: 'task', paths: input.files });
-  const decision = await authorizeKey(deps, routed, { policy, commandId: input.name, key, files: input.files, approve: input.approve, decline: input.decline });
+  const policy = await resolvePolicyFor({ workspace, project, activity: 'task', paths: files });
+  const form = files.length > 0 ? 'file' : 'all';
+  const decision = await authorizeKey(deps, routed, { policy, commandId: input.name, key, form, files, approve: input.approve, decline: input.decline, ...(input.raise === undefined ? {} : { raise: input.raise }) });
   if (decision === 'waiting') return { outcome: 'waiting', gate: GATE, key };
   if (decision === 'declined') return { outcome: 'declined', key };
 
   const dir = routed?.dir ?? (await resolveTaskDir(deps.runtime, input.task));
   const result = await runOne({
     runner: deps.runtime.runner, clock: deps.runtime.clock, repositoryRoot: workspace.repositoryRoot, project, policy, commandId: input.name, key,
-    command: commandFor(template, input.files.map((file) => projectRelative(project, file))), timeoutSeconds: workspace.config.skills.task.checkTimeoutSeconds,
+    command: commandFor(template, files.map((file) => projectRelative(project, file))), form, timeoutSeconds: workspace.config.skills.task.checkTimeoutSeconds,
   });
   const step = routed === null ? null : stepOf(routed.view);
   const route = routed === null ? {} : { route: routed.view.routeId };
+  // key and files let the report drop this gap only for a later pass of the same check that covers these files.
   const unproven = (which: string, cause: string) =>
-    routed === null ? Promise.resolve() : withLedger(deps, dir, (ledger) => ledger.append({ kind: 'limit', ...route, which, count: 1, step, cause }).then(() => undefined));
+    routed === null ? Promise.resolve() : withLedger(deps, dir, (ledger) => ledger.append({ kind: 'limit', ...route, which, count: 1, step, cause, key, files }).then(() => undefined));
 
   if (result.exitCode === null) {
     await unproven(`${input.phase}-unproven`, 'not-run');
@@ -163,7 +200,7 @@ export async function runCheckOnly(deps: CheckDeps, input: CheckOnlyInput): Prom
   }
 
   const entry = await withLedger(deps, dir, (ledger) => ledger.append({
-    kind: 'check', ...route, key, files: input.files, exit: result.exitCode, phase: input.phase,
+    kind: 'check', ...route, key, files, exit: result.exitCode, phase: input.phase,
     tail: tailOf(result.output), ms: result.ms, ...(deps.session === null ? {} : { session: deps.session }),
   })) as CheckEntry;
   // Red is exit != 0 and green is exit 0; the other combination is recorded as a gap, never as proof.

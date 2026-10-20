@@ -1,35 +1,24 @@
 skill: plan
 version: 3
-revisable: [design]                               # the model may `route next --revise design`
+needsRequest: true
 steps:
   - id: fetch
     actor: model
     when: args.hasRequirement
-    instruction: file:routes/plan/fetch.md
+    instruction: file:routes/investigate/fetch.md
   - id: ground
     actor: code
     run: [requirements.normalize, "search.map(context)", "policy.stage(before-work)", context.list]
     produces: [envelope, map, policy]
-    repeat: 2                                     # one automatic re-run; a human scope answer starts a new cycle
   - id: design
     actor: model
     instruction: file:routes/plan/design.md
     payload: [map, "policy:before-work", context.list]
-    repeat: 2
-  - id: plan-step
-    actor: code
-    run: ["policy.stage(before-report)", evidence.navigationLine]
-    produces: ["policy{before-report}"]           # qualified: a before-work policy entry is already in the window
-  - id: plan-write
-    actor: model
-    instruction: file:routes/plan/write.md
-    payload: ["policy:before-report"]
-    repeat: 3
   - id: plan-check
     actor: code
-    run: ["evidence.notes.save(plan-draft, from: steps/plan-body.md)", "script(plan-check)"]
+    run: ["script(plan-check, resolve)", "evidence.notes.save(plan-draft, from: steps/plan-body.md)", "script(plan-check)"]
     produces: ["note{plan-draft}", worker]
-    onFail: revise plan-write                     # a failed anchor or an unmapped acceptance id; the failures come back as a section
+    onFail: record                                # a failed anchor is shown at plan-accept and listed as not verified; only a human Revise returns to design
   - id: plan-accept
     actor: human
     gate:
@@ -38,7 +27,7 @@ steps:
       options: [Accept, Revise, Reject]
       acting: [Accept, Revise]                    # 01-contracts §5; a revision too needs the user's own answer
       default: Reject                             # non-acting: the draft stays a draft
-      onAnswer: { Revise: revise design }         # a human cycle: resets design/plan-write repeats
+      onAnswer: { Revise: revise design }         # a human cycle: resets the design repeats
   - id: promote
     actor: code
     when: gate.plan-accept.is(Accept)             # the latest answer in this step's window

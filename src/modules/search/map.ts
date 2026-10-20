@@ -7,13 +7,12 @@ import { matchesAnyGlob } from '#util/glob';
 import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { isSearchable } from '#util/path-classes';
 import { harvest } from './harvest.ts';
+import { tooBroad } from './refs.ts';
 import type { Runtime } from '#types/composition';
 import { COMMON_NAMES, LAYER_NAMES, type Declaration, type LayerName, type MapCandidate, type MapSymbol } from '#types/modules/search';
 
 export const MAP_LIMIT_BYTES = 6144;
 /** Wider than this many files, a term describes the project (`src`, a company name), not a boundary; the floor keeps tiny projects out of the rule. */
-const TOO_BROAD_SHARE = 0.6;
-const TOO_BROAD_MIN_FILES = 5;
 const TOP_FILES = 8;
 /** Harvested names take the second half of a full term list, so a full first pass still lets them in. */
 const PASS2_NAMES = 6;
@@ -28,7 +27,7 @@ const GREP_CONCURRENCY = 4;
 
 interface MapLayer { name: LayerName; ms: number; hits: number }
 
-export interface MapResult {
+interface MapResult {
   mode: 'prompt' | 'context';
   layers: MapLayer[];
   layersSource: 'config' | 'default' | 'route';
@@ -46,11 +45,14 @@ export interface MapResult {
   entry: Record<string, unknown>;
 }
 
+/** Top-ranked paths the ledger keeps so a later policy stage can scope rules to where the work is likely to land. */
+const STAGE_PATHS = 8;
+
 export function resolveLayers(mode: 'prompt' | 'context'): { layers: string[]; source: 'default' } {
   return { layers: [...SEARCH_LAYER_DEFAULTS[mode]], source: 'default' };
 }
 
-export interface MapInput {
+interface MapInput {
   project: ProjectConfig;
   mode: 'prompt' | 'context';
   layers: readonly string[];
@@ -90,7 +92,8 @@ async function shortlist(git: Git, files: readonly string[], pathspec: string | 
     const places = new Map<string, 'directory' | 'filename'>();
     for (const file of files) for (const form of spellingsOf(term)) { const hit = pathHit(file.toLowerCase(), form); if (hit !== null && places.get(file) !== 'filename') places.set(file, hit); }
     const touched = new Set([...places.keys(), ...content]);
-    if (touched.size >= TOO_BROAD_MIN_FILES && touched.size > files.length * TOO_BROAD_SHARE) return void limitations.push(`"${term}" matched ${touched.size} of ${files.length} files; ignored`);
+    const broad = tooBroad(term, touched.size, files.length);
+    if (broad !== null) return void limitations.push(broad);
     for (const [file, place] of places) {
       const row = entry(file);
       row.score += SCORE[place];
@@ -172,9 +175,9 @@ export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapRe
       } else {
         const words = [...new Set([...(input.symbols ?? []), ...pass1.filter(isIdentifierLike)])].filter((word) => !COMMON_NAMES.has(word));
         const perWord = await inBatches(words, async (word) => (await git.grepWords([word], pathspec)).filter(isSearchable));
-        const broad = (count: number): boolean => count >= TOO_BROAD_MIN_FILES && count > files.length * TOO_BROAD_SHARE;
-        words.forEach((word, at) => { if (broad(perWord[at]!.length)) limitations.push(`"${word}" matched ${perWord[at]!.length} of ${files.length} files; ignored`); });
-        const found = [...new Set(perWord.filter((hit) => !broad(hit.length)).flat())];
+        const notes = words.map((word, at) => tooBroad(word, perWord[at]!.length, files.length));
+        limitations.push(...notes.filter((note) => note !== null));
+        const found = [...new Set(perWord.filter((_, at) => notes[at] === null).flat())];
         merge(found.map((path) => ({ path, score: SCORE.content, reasons: [`contains the word ${words.length === 1 ? `"${words[0]}"` : 'of the request'}`] })));
         hits = found.length;
       }
@@ -223,7 +226,7 @@ export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapRe
   const reported = ordered.length === kept.length ? limitations : [...limitations, `${ordered.length - kept.length} lower-ranked candidate(s) cut to fit ${MAP_LIMIT_BYTES} bytes`];
   return {
     mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: kept, symbols, collisions, limitations: reported, omitted: ordered.length - kept.length, text, bytes,
-    entry: { mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: ordered.length, limitations: reported, bytes, ...(collisions.length === 0 ? {} : { collisions }) },
+    entry: { mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: ordered.length, paths: kept.slice(0, STAGE_PATHS).map((candidate) => candidate.path), limitations: reported, bytes, ...(collisions.length === 0 ? {} : { collisions }) },
   };
 }
 
@@ -239,10 +242,10 @@ const ABBREVIATION = /^(?:e\.g|i\.e|etc|vs|cf)\.?$/i;
 /** Words every question about a repository carries; as search terms they match paths like `repository.ts` or `files/`. */
 const REQUEST_WORDS = new Set(['repo', 'repository', 'file', 'files', 'change', 'changes', 'implement', 'implemented', 'below', 'above', 'touch', 'section', 'answer', 'question', 'anything', 'investigate', 'read', 'relevant', 'editing', 'explain', 'relative', 'creation', 'creations', 'deletion', 'deletions', 'pre', 'distinguish', 'existing', 'proposed', 'bullet', 'cite', 'evidence', 'assumptions']);
 
-export const isIdentifierLike = (token: string): boolean => IDENTIFIER.test(token);
+const isIdentifierLike = (token: string): boolean => IDENTIFIER.test(token);
 
 /** `Order/Refund`, `order-refund` and `orderRefund` all reduce to the same lowercased word list. */
-export function wordsOf(term: string): string[] {
+function wordsOf(term: string): string[] {
   return term
     .replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, '$1 $2')
     .split(/[^\p{L}\p{N}]+/u)
@@ -251,7 +254,7 @@ export function wordsOf(term: string): string[] {
 }
 
 /** URLs, host names, UUIDs, `__`-prefixed attributes and markup carry no names from the code. */
-export function cleanRequestText(text: string): string {
+function cleanRequestText(text: string): string {
   return text
     .replace(/!?\[[^\]\n]*\]\([^)\s]*\)/g, ' ')
     .replace(/\b(?:blob:)?https?:\/\/\S+/g, ' ')
@@ -267,7 +270,7 @@ const isBoilerplate = (value: string): boolean => /^#+\s/.test(value) || /^(?:cd
 const isRequestWord = (term: string): boolean => REQUEST_WORDS.has(term.toLowerCase()) || ABBREVIATION.test(term) || (COMPOUND.test(term) && term.split(COMPOUND).every((part) => REQUEST_WORDS.has(part.toLowerCase())));
 
 /** A word-frequency heuristic; identifier-shaped tokens rank first, because naming code names the boundary. */
-export function termsFromRequirements(sources: readonly { title: string; content: string }[], limit = MAX_TERMS): string[] {
+function termsFromRequirements(sources: readonly { title: string; content: string }[], limit = MAX_TERMS): string[] {
   const found = new Map<string, { term: string; count: number; order: number; identifier: boolean }>();
   let order = 0;
   for (const source of sources) {
@@ -326,7 +329,7 @@ const STOPWORDS = new Set([
   'work', 'would', 'your',
 ]);
 const PATH_LIKE = /(?<![\w./-])((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)+)(?::\d+(?:-\d+)?)?/g;
-export const CODE_SHAPED = /`([^`\s]{2,80})`|\b([A-Za-z_$][\w$]*(?:[a-z0-9][A-Z]|_[A-Za-z0-9])[\w$]*)\b/g;
+const CODE_SHAPED = /`([^`\s]{2,80})`|\b([A-Za-z_$][\w$]*(?:[a-z0-9][A-Z]|_[A-Za-z0-9])[\w$]*)\b/g;
 const MAX_SEEDS = 12;
 /** A path, or a file name with a short lowercase extension: not a symbol. */
 const FILE_LIKE = /\/|^[\w@-]+(?:\.[\w-]+)*\.[a-z]{1,5}$/;

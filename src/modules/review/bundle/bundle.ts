@@ -1,10 +1,15 @@
 import path from 'node:path';
 import { REVIEWS_DIR } from '#types/defaults';
 import { appendLedger, readLedger } from '#platform/ledger/ledger';
-import { resolveTaskDir, taskDirFor } from '#modules/evidence/task/task-dir';
+import { nextReviewDirectory, resolveTaskDir } from '#modules/evidence/task/task-dir';
 import { reviewName, taskSlugFor } from './review-name.ts';
 import { openWorkspace, projectForPath } from '#modules/config/workspace';
 import { resolvePolicyFor } from '#modules/policy/resolve-for';
+import { baselineOf } from '#modules/checks/workspace/baseline';
+import { touchedSet } from '#modules/checks/workspace/baseline';
+import { routeEvidence } from '#modules/requirements/envelope/envelope';
+import { renderReport } from '../findings/report.ts';
+import { requirementSources } from './requirements.ts';
 import { REVIEW_SCHEMA_VERSION, type RecordedCheck, type ReviewResult, type ReviewBundle, type AssembleOptions } from '#types/modules/review';
 import { describeExclusion, isExcludedFromReview } from '#util/path-classes';
 import { byteLength, enforceReviewInputLimits, measureInput, partitionChange } from '../snapshot/change.ts';
@@ -13,10 +18,11 @@ import { AmbicodeError } from '#util/errors';
 import { normalizeRelative } from '#util/paths';
 import type { ProjectConfig } from '#types/modules/config';
 import type { ResolvedPolicy } from '#types/modules/policy';
-import type { ChangedPath } from '#types/modules/checks';
+import type { ChangedPath, CheckDeps, Routed } from '#types/modules/checks';
 import type { Runtime, Workspace } from '#types/composition';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { DiffFile } from '#types/platform/git';
+import type { RequirementSource } from '#types/modules/requirements';
 import type { TargetResolution } from '../types/snapshot.ts';
 
 type Policies = { project: ProjectConfig; policy: ResolvedPolicy }[];
@@ -67,11 +73,11 @@ async function resolveTarget(workspace: Workspace, options: AssembleOptions): Pr
   const { target } = options;
   if (target.kind === 'merge-request') return resolveCapturedTarget({ workspace, task: options.task, url: target.url });
   if (target.kind === 'branch') return resolveBranchTarget({ git: workspace.git, repositoryRoot: workspace.repositoryRoot, baseRef: target.baseRef ?? workspace.config.baseline ?? '' });
-  return resolveWorkingTarget({ fs: workspace.runtime.fs, git: workspace.git, repositoryRoot: workspace.repositoryRoot });
+  return resolveWorkingTarget({ fs: workspace.runtime.fs, git: workspace.git, repositoryRoot: workspace.repositoryRoot, baseTree: options.baseTree ?? null });
 }
 
 /** The task's `check` entries, newest last: what the model chose to run and recorded with `check --task`. */
-async function recordedChecks(runtime: Runtime, taskDirectory: string | null): Promise<RecordedCheck[]> {
+export async function recordedChecks(runtime: Runtime, taskDirectory: string | null): Promise<RecordedCheck[]> {
   if (taskDirectory === null) return [];
   return (await readLedger(runtime.fs, taskDirectory)).flatMap((entry) =>
     entry.kind === 'check' && typeof entry['key'] === 'string' && typeof entry['exit'] === 'number' && (entry['phase'] === 'red' || entry['phase'] === 'green')
@@ -91,7 +97,6 @@ export async function assembleBundle(options: AssembleOptions): Promise<ReviewBu
 
   const resolution = await resolveTarget(workspace, options);
   const preexisting = new Set(options.preexisting ?? []);
-  if (preexisting.size > 0) resolution.files = resolution.files.filter((file) => !preexisting.has(file.newPath ?? '') && !preexisting.has(file.oldPath ?? ''));
 
   // Vendored, build-output and credential-shaped files leave the review here: not in the patch, not listed, not counted.
   const excludePaths = [...limits.excludePaths, ...(options.excludePaths ?? [])];
@@ -120,9 +125,9 @@ export async function assembleBundle(options: AssembleOptions): Promise<ReviewBu
 
   const taskSlug = taskSlugFor({ requirementIds: resolution.target.kind === 'merge-request' ? [] : requirements.map((source) => source.id), task: options.task });
   const reviewId = reviewName(runtime.clock.now(), runtime.ids.reviewId());
-  const reviewDirectory = taskSlug === null ? path.join(workspace.repositoryRoot, REVIEWS_DIR, reviewId) : taskDirFor(workspace.repositoryRoot, taskSlug, '.', 'review').root;
-  await runtime.fs.mkdirp(reviewDirectory);
-  const taskDirectory = taskSlug === null ? null : (await resolveTaskDir(runtime, taskSlug)).root;
+  const run = taskSlug === null ? null : await resolveTaskDir(runtime, taskSlug);
+  const reviewDirectory = run === null ? path.join(workspace.repositoryRoot, REVIEWS_DIR, reviewId) : await nextReviewDirectory(runtime.fs, run);
+  const taskDirectory = run === null ? null : run.root;
 
   const sourceFree = requirements.length === 0;
   const narrowed = (what: string, globs: readonly string[], rest: string): string[] => (globs.length === 0 ? [] : [`This review was narrowed on request: ${what} matching ${quoteAll(globs)} ${rest}`]);
@@ -167,15 +172,24 @@ export async function assembleBundle(options: AssembleOptions): Promise<ReviewBu
   };
 }
 
-/** `ledger` adds fields to the `review` entry (route, session, baseline, preexisting); the entry is returned. */
-export async function writeBundleArtifacts(runtime: Runtime, bundle: ReviewBundle, ledger: Readonly<Record<string, unknown>> = {}): Promise<LedgerEntry | null> {
+type AppendEntry = (fields: Record<string, unknown> & { kind: string }) => Promise<LedgerEntry>;
+
+/** Appends under the task ledger's own lock: for callers that do not already hold it. */
+const lockedAppend = (runtime: Runtime, taskDirectory: string): AppendEntry => async (fields) =>
+  (await appendLedger(runtime.fs, taskDirectory, runtime.clock.now(), runtime.ids.writerId(), fields)).entry;
+
+/** `ledger` adds fields to the `review` entry (route, session, baseline, preexisting); a route step already holding the lock passes its own `append`. */
+export async function writeBundleArtifacts(runtime: Runtime, bundle: ReviewBundle, ledger: Readonly<Record<string, unknown>> = {}, append?: AppendEntry): Promise<LedgerEntry | null> {
   const { result } = bundle;
   result.brief = path.relative(bundle.workspace.repositoryRoot, path.join(bundle.reviewDirectory, 'brief.md'));
+  // Created at write time: a pin that stops at a check gate must not leave an empty folder that takes number 1.
+  await runtime.fs.mkdirp(bundle.reviewDirectory);
   await runtime.fs.writeText(bundle.resultPath, `${JSON.stringify(result, null, 2)}\n`);
   await runtime.fs.writeText(path.join(bundle.reviewDirectory, 'changed.diff'), bundle.patch);
   await runtime.fs.writeText(path.join(bundle.reviewDirectory, 'files.txt'), `${bundle.files.map((file) => file.newPath ?? file.oldPath ?? '').join('\n')}\n`);
   if (bundle.taskDirectory === null) return null;
-  return (await appendLedger(runtime.fs, bundle.taskDirectory, runtime.clock.now(), runtime.ids.writerId(), {
+  const write = append ?? lockedAppend(runtime, bundle.taskDirectory);
+  return write({
     ...ledger,
     kind: 'review',
     reviewId: bundle.reviewId,
@@ -186,5 +200,53 @@ export async function writeBundleArtifacts(runtime: Runtime, bundle: ReviewBundl
     reviewerRan: result.reviewer !== null,
     findings: result.findings.length,
     omissions: result.omissions.length,
-  })).entry;
+  });
+}
+
+/** What a task route adds to a review: the baseline scope and the ledger fields of the `review` entry. */
+interface BaselineScope { preexisting: string[]; omissions: string[]; ledger: Record<string, unknown> }
+
+/** The route's requirement envelope as sources, for a review that names none (requirement-based review on a route). */
+export async function envelopeRequirements(deps: CheckDeps, routed: Routed): Promise<RequirementSource[] | null> {
+  const chain = (await deps.context!.entries(routed.view.task)).filter((entry) => routed.view.chainIds.includes(String(entry.kind === 'route' ? entry.id : entry['route'])));
+  const envelope = chain.findLast((entry) => entry.kind === 'envelope');
+  const head = chain.find((entry) => entry.kind === 'route' && entry.id === routed.view.routeId);
+  if (envelope === undefined || head === undefined) return null;
+  const found = await routeEvidence({ runtime: deps.runtime, dir: routed.dir }, envelope);
+  return found === null ? null : requirementSources(deps.runtime, { urls: found.urls, evidence: { kind: 'inline', evidence: found.evidence } });
+}
+
+/** The tree the iteration's baseline entry recorded: what a task review is measured from. */
+export const baselineTree = (chain: readonly LedgerEntry[]): string | null => {
+  const tree = chain.findLast((entry) => entry.kind === 'baseline')?.['tree'];
+  return typeof tree === 'string' ? tree : null;
+};
+
+/** Separates this task's changes from the ones that were there before it: baseline → touched set → ledger fields. */
+export async function baselineScope(runtime: Runtime, baseline: Awaited<ReturnType<typeof baselineOf>>, ledger: Record<string, unknown>): Promise<BaselineScope> {
+  if (baseline === null) return { preexisting: [], omissions: ['no task baseline: pre-existing changes included'], ledger: { ...ledger, baseline: null, preexisting: [] } };
+  const touched = await touchedSet(runtime, baseline);
+  return {
+    preexisting: touched.preexisting,
+    omissions: touched.headMoved ? ['HEAD moved since the task baseline'] : [],
+    ledger: { ...ledger, baseline: baseline.id, preexisting: touched.preexisting },
+  };
+}
+
+interface PinnedReview { bundle: ReviewBundle; entry: LedgerEntry | null; reportPath: string }
+
+/** Assembles the bundle and writes its artifacts, report and `review` entry; the reviewer is offered the evidence next. */
+export async function pinReview(runtime: Runtime, input: { assemble: Omit<AssembleOptions, 'runtime'>; omissions: readonly string[]; ledger: Record<string, unknown>; append?: AppendEntry }): Promise<PinnedReview> {
+  return pinAssembled(runtime, await assembleBundle({ runtime, ...input.assemble }), input);
+}
+
+/** For a caller that needed the bundle's files first (the route runs its checks on them), so assembly runs once per pin. */
+export async function pinAssembled(runtime: Runtime, bundle: ReviewBundle, input: { omissions: readonly string[]; ledger: Record<string, unknown>; append?: AppendEntry }): Promise<PinnedReview> {
+  bundle.result.omissions = [...bundle.result.omissions, ...input.omissions];
+  bundle.result.status = 'partial';
+  bundle.result.statusReason = 'reviewer pending: run the ambicode:reviewer subagent, then `review record`';
+  const entry = await writeBundleArtifacts(runtime, bundle, input.ledger, input.append);
+  const reportPath = path.join(bundle.reviewDirectory, 'report.txt');
+  await runtime.fs.writeText(reportPath, `${renderReport({ result: bundle.result, resultPath: bundle.resultPath })}\n`);
+  return { bundle, entry, reportPath };
 }

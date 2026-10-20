@@ -1,6 +1,5 @@
-Fix the review findings listed below.
-- Verify each finding against the code first; fix the ones that hold and are inside the brief.
-- A finding outside the brief is not fixed here: it goes under Remaining.
-- Never weaken a test.
-- Run the tests that cover the fix and record each: `{cli} check --task {task} --name <check> --file <file> (repeat --file per file) --phase green`.
-Then run `{cli} route next --task {task}`. Another review runs only if the user accepts it.
+# Fix the review findings
+Launch the `ambicode:implementer` subagent on {work}: `Implement the work described in {work}. The code is in the checkout.`
+When it returns, run the Then command.
+- Do not edit the code yourself, and do not run tests: the implementer records the green check.
+- Keep its `Changed:` list and any `Gaps:` lines for the final report.

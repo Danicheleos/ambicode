@@ -1,8 +1,13 @@
 # Task report
-Your final message starts with the heading above, then:
-- **Done**: what changed and why, with `path:line`.
-- **Remaining**: findings not fixed, gaps and follow-ups; "none" when there are none.
-- The Evidence and Not verified sections below, pasted exactly as generated (`{cli} report --task {task}` prints them again).
-Never say tests pass unless Evidence shows a green check with a test count.
-When the plan has more iterations, first save this report: `{cli} note save --task {task} --kind notes --iteration <n>` (report on standard input).
-Learned how to navigate or write code here? Add it with `{cli} context write` (no duplicates).
+Your final message is this heading, **Done**, then the facts below copied as printed (Checks, Review, Not verified; a section missing below is left out). Nothing else. `{cli} report --task {task}` prints the task summary.
+- **Done**: the implementer's `Changed:` lines, one per changed file: `path:line` and what and why.
+- Not verified also lists the implementer's `Gaps:` lines and findings left outside the brief, one each; add the section if only those exist.
+Never say tests pass unless Checks says passed.
+Example:
+# Task report
+**Done**
+- src/orders/service.ext:42 refund total skips refunded lines, so partial refunds stop overcharging.
+Checks
+- unit: passed
+Review
+- 1 finding, 1 fixed, re-review clean

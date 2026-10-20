@@ -2,7 +2,7 @@ import { openRepository } from '#platform/git/open';
 import { projectForRequest } from '#modules/config/workspace';
 import { buildMap, resolveLayers } from '#modules/search/map';
 import { pathsCitedIn, symbolsCitedIn } from '#modules/search/map';
-import { seedTextOf } from './brief.ts';
+import { briefOf, investigationOf } from './brief.ts';
 import { loadConfig } from '#modules/config/load';
 import { readLedgerStrict } from '#platform/ledger/ledger';
 import path from 'node:path';
@@ -10,8 +10,12 @@ import type { AmbicodeConfig, ProjectConfig } from '#types/modules/config';
 import { listContext, renderListing } from '#modules/context/context';
 import { Activity } from '#types/primitives';
 import { policyStage } from '#modules/policy/stage';
+import { loadPacksForProject } from '#modules/policy/packs/load';
+import { builtinPoliciesDirectory } from '#util/plugin-root';
 import { envelopeSources, normalizeEnvelope } from '#modules/requirements/envelope/envelope';
 import { AmbicodeError } from '#util/errors';
+import { baselineIn, touchedSet } from '#modules/checks/workspace/baseline';
+import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { latestBound } from '#harness/engine/fold';
 import { onGatePrint } from '#harness/gates/gates';
 import type { Runtime } from '#types/composition';
@@ -25,11 +29,11 @@ onGatePrint('project-ambiguous', async ({ task, chain }) => {
   return { line: `The user's prompt did not start this route, so no hook records their answer. Ask the user which project with AskUserQuestion and wait for the reply; do not run route next before it. Then run: route next --task ${task} --project <id>` };
 });
 
-
 const MAX_SOURCE_CHARS = 2500;
 const MAX_TOTAL_CHARS = 4500;
+const LISTED_CHARS = 80;
 
-export async function configOf(input: HandlerInput): Promise<AmbicodeConfig> {
+async function configOf(input: HandlerInput): Promise<AmbicodeConfig> {
   return (await loadConfig(input.runtime.fs, input.dir.repositoryRoot)).config;
 }
 
@@ -38,7 +42,7 @@ export async function chainEntries(input: HandlerInput): Promise<LedgerEntry[]> 
   return read.state === 'ok' ? read.entries.filter((entry) => input.view.chainIds.includes(entry.kind === 'route' ? entry.id : String(entry['route'] ?? ''))) : [];
 }
 
-const failed = (error: unknown): HandlerResult => {
+export const failed = (error: unknown): HandlerResult => {
   if (error instanceof AmbicodeError) return { state: 'failed', code: error.code, message: error.message, recoverable: false };
   throw error;
 };
@@ -62,7 +66,7 @@ async function sessionProject(input: HandlerInput, config: AmbicodeConfig): Prom
 }
 
 /** The project the route works in: the one its args name, the only one, or the user's answer to `project-ambiguous`. */
-export async function projectOf(input: HandlerInput, config: AmbicodeConfig): Promise<ProjectConfig | HandlerResult> {
+async function projectOf(input: HandlerInput, config: AmbicodeConfig): Promise<ProjectConfig | HandlerResult> {
   const answered = latestBound(await chainEntries(input), 'project-ambiguous');
   const chosen = answered !== null && answered['answer'] !== 'stop' ? String(answered['answer']) : null;
   const requested = input.args.project ?? chosen ?? (await sessionProject(input, config));
@@ -73,7 +77,17 @@ export async function projectOf(input: HandlerInput, config: AmbicodeConfig): Pr
     throw error;
   }
 }
-export const isResult = (value: ProjectConfig | HandlerResult): value is HandlerResult => 'state' in value;
+
+/** The files the stage's rules are scoped to: the task's touched files once there are any, else the map's top candidates; empty means no scoping. */
+async function stagePaths(input: HandlerInput, project: ProjectConfig, chain: readonly LedgerEntry[]): Promise<string[]> {
+  const baseline = baselineIn(chain);
+  const touched = baseline === null ? [] : (await touchedSet(input.runtime as Runtime, baseline)).touched;
+  const mapped = (chain.findLast((entry) => entry.kind === 'map')?.['paths'] as string[] | undefined) ?? [];
+  const root = normalizeRelative(project.root);
+  return (touched.length > 0 ? touched : mapped).filter((file) => toProjectRelative(root, file) !== null);
+}
+
+const isResult = (value: ProjectConfig | HandlerResult): value is HandlerResult => 'state' in value;
 
 function renderSources(sources: readonly EnvelopeSource[]): string {
   let left = MAX_TOTAL_CHARS;
@@ -87,7 +101,7 @@ function renderSources(sources: readonly EnvelopeSource[]): string {
 }
 
 export const MODULE_HANDLERS: Readonly<Record<string, Handler>> = {
-  'context.list': async (input) => ({ state: 'ok', payload: `${renderListing(await listContext(input.runtime.fs, input.dir.repositoryRoot), (await configOf(input)).context)}\nRead only the one file you need.` }),
+  'context.list': async (input) => ({ state: 'ok', payload: `${renderListing(await listContext(input.runtime.fs, input.dir.repositoryRoot), (await configOf(input)).context)}\nRead the notes of the modules the change touches and of modules whose helpers other code reuses (shared, common).` }),
 
   'requirements.normalize': async (input) => {
     const result = await normalizeEnvelope({ runtime: input.runtime, dir: input.dir, ledger: input.ledger, view: input.view, args: input.args });
@@ -109,30 +123,53 @@ export const MODULE_HANDLERS: Readonly<Record<string, Handler>> = {
     const { git } = await openRepository(input.runtime);
     const envelope = chain.findLast((entry) => entry.kind === 'envelope');
     const envelopeSourcesOf = envelope === undefined ? [] : await envelopeSources(input, envelope);
-    const seedText = mode === 'context' ? await seedTextOf(input, chain) : null;
-    const seedable = seedText;
-    const files = seedable === null ? [] : await git.listFiles(null);
+    // The whole ledger, not the route's chain: the plan and the investigation were written by earlier routes of the task.
+    const read = await input.ledger.read();
+    const all = read.state === 'ok' ? read.entries : [];
+    const investigation = mode === 'context' ? await investigationOf(input, all) : null;
+    const brief = mode === 'context' && input.view.skill === 'task' ? (await briefOf(input, all)).brief?.replace(/^##\s+Iteration\s+\d+.*\n?/i, '') : undefined;
+    const seedText = brief ?? investigation?.text ?? null;
+    const files = seedText === null ? [] : await git.listFiles(null);
     const sources = seedText === null ? envelopeSourcesOf : [...envelopeSourcesOf, { title: '', content: seedText }];
     const request = (sources.length === 0 ? [{ title: '', content: input.args.text }] : sources).map((source) => `${source.title}\n${source.content}`).join('\n');
     const { layers, source } = resolveLayers(mode);
     try {
-      const map = await buildMap(input.runtime, { project, mode, layers, layersSource: source, terms: stated, request, paths: seedable === null ? [] : pathsCitedIn(seedable, files), symbols: seedable === null ? [] : symbolsCitedIn(seedable) });
+      const map = await buildMap(input.runtime, { project, mode, layers, layersSource: source, terms: stated, request, paths: seedText === null ? [] : pathsCitedIn(seedText, files), symbols: seedText === null ? [] : symbolsCitedIn(seedText) });
       await input.ledger.append({ kind: 'map', route: input.view.routeId, ...map.entry });
-      return { state: 'ok', payload: map.text };
+      // An empty map with nothing to caveat is still recorded, not sent.
+      const silent = map.entry['candidates'] === 0 && map.collisions.length === 0 && map.limitations.length === 0;
+      const pointer = investigation === null ? null : `Investigation: ${investigation.path}. Read it first.`;
+      return { state: 'ok', payload: [silent ? null : map.text, pointer].filter((part) => part !== null).join('\n') || null };
     } catch (error) {
       return failed(error);
     }
   },
 
+  'policy.enabled': async (input) => {
+    const config = await configOf(input);
+    const projects = config.projects.filter((project) => !input.args.project || project.id === input.args.project);
+    const seen = new Map<string, string>();
+    for (const project of projects) {
+      const { packs } = await loadPacksForProject({ fs: input.runtime.fs, project, builtinDirectory: builtinPoliciesDirectory(input.runtime.pluginRoot), repositoryRoot: input.dir.repositoryRoot });
+      for (const { pack } of packs) for (const rule of pack.rules) seen.set(`${pack.id}/${rule.id}`, rule.instruction.replace(/\s+/g, ' ').trim());
+    }
+    if (seen.size === 0) return { state: 'ok', payload: null };
+    // The first words identify a rule; drafts.ts compares the full text, so this list only saves the model a wasted draft.
+    const lines = [...seen].map(([id, text]) => `- ${id}: ${text.length > LISTED_CHARS ? `${text.slice(0, LISTED_CHARS)}…` : text}`);
+    return { state: 'ok', payload: `Rules already in force; a draft that restates one is rejected:\n${lines.join('\n')}` };
+  },
+
   'policy.stage': async (input) => {
     const stage = input.params[0];
-    if (stage !== 'before-work' && stage !== 'before-checks' && stage !== 'before-report') return { state: 'failed', code: 'internal', message: `policy.stage takes before-work, before-checks or before-report, not "${stage ?? ''}".`, recoverable: false };
+    if (stage !== 'before-work') return { state: 'failed', code: 'internal', message: `policy.stage takes before-work, not "${stage ?? ''}".`, recoverable: false };
     const config = await configOf(input);
     const project = await projectOf(input, config);
     if (isResult(project)) return project;
-    const activity = Activity.safeParse(input.view.skill);
+    // The second param names the activity when the route's own differs: the task route's reviewer brief needs review rules.
+    const named = Activity.safeParse(input.params[1] ?? input.view.skill);
+    if (input.params[1] !== undefined && !named.success) return { state: 'failed', code: 'internal', message: `policy.stage's activity must be one of ${Activity.options.join(', ')}, not "${input.params[1]}".`, recoverable: false };
     try {
-      const payload = await policyStage({ runtime: input.runtime as Runtime, project, activity: activity.success ? activity.data : 'task', paths: [], stage, show: false });
+      const payload = await policyStage({ runtime: input.runtime as Runtime, project, activity: named.success ? named.data : 'task', paths: await stagePaths(input, project, await chainEntries(input)), stage });
       await input.ledger.append({ kind: 'policy', route: input.view.routeId, ...payload.entry });
       return { state: 'ok', payload: payload.text.trim() === '' ? null : payload.text };
     } catch (error) {

@@ -10,7 +10,6 @@ import { fixtureByName } from '../../../fixtures/definitions.mjs';
 // @ts-expect-error untyped fixture modules
 import { materialize } from '../../../fixtures/materialize.mjs';
 import { runCheckOnly } from '#modules/checks/run/check-command';
-import { runFormat } from '#modules/checks/run/format';
 import { runHook } from '#hook/events/run-hook';
 import { commandContext } from '#harness/engine/context';
 import { runCommandTail } from '#harness/engine/engine';
@@ -28,7 +27,6 @@ import { SESSION_A } from '#testing/fixtures/ids';
 
 const TASK = 'page-last';
 const SPEC = 'tests/page-last.test.js';
-const FAILING = 'Tests:       1 failed, 1 total\n';
 const PASSING = 'Tests:       1 passed, 1 total\n';
 
 /** `ts-off-by-one` with jest wired by hand (no install: the runner's output is scripted) and no format command. */
@@ -47,22 +45,21 @@ async function offByOne() {
   execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'wire jest'], { cwd: root });
 
   const step: Record<string, string> = {};
-  for (const name of ['plan/fetch', 'task/red', 'task/green', 'task/fix', 'task/write']) step[`routes/${name}.md`] = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
+  for (const name of ['investigate/fetch', 'task/change', 'task/change-work', 'task/fix', 'task/fix-work', 'task/write']) step[`routes/${name}.md`] = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
   const assembled = await assembleEngine({ root, routes: { task: await readFile(path.join(REPO_ROOT, 'routes', 'task', 'task.yaml'), 'utf8') }, step });
   const engine = assembled.build(skillHandlers());
   const scratchpad = await assembled.runtime.fs.temporaryDirectory('ambicode-scratch-');
   const runner = new SplitRunner(assembled.runtime.runner);
   const runtime: Runtime = { ...assembled.runtime, runner };
   const deps: CheckDeps = { runtime, session: SESSION_A, context: commandContext({ runtime, routes: assembled.routes }) };
-  const tail = (cause: 'check' | 'format', produced: string[]) =>
-    runCommandTail({ engine }, { task: TASK, cause, session: { state: 'bound', session: SESSION_A } as never, produced, scratchpadDir: scratchpad });
+  const tail = (cause: 'check', produced: string[]) =>
+    runCommandTail({ engine }, { task: TASK, cause, produced, scratchpadDir: scratchpad });
   const check = async (phase: 'red' | 'green') => {
     const result = await runCheckOnly(deps, { task: TASK, name: 'unit', project: null, files: [SPEC], phase, approve: [], decline: [] });
     assert.equal(result.outcome, 'ran');
     return tail('check', result.outcome === 'ran' ? [result.entry.id] : []);
   };
-  const format = async () => tail('format', (await runFormat(deps, { task: TASK, paths: [] })).map((entry) => entry.id));
-  const hookDeps: HookDeps = { pointer: assembled.pointer, load: async () => ({ engine, routes: assembled.routes, pointer: assembled.pointer }) };
+  const hookDeps: HookDeps = { load: async () => ({ engine, routes: assembled.routes }) };
   const stop = async (text: string) => {
     const transcript = path.join(scratchpad, 'transcript.jsonl');
     await writeFile(transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`);
@@ -70,13 +67,14 @@ async function offByOne() {
   };
   const ledger = (): Promise<LedgerEntry[]> => readLedger(nodeFileSystem, path.join(root, '.ambicode', 'tasks', TASK));
   return {
-    root, engine, runner, check, format, stop,
-    start: () => engine.start({ skill: 'task', text: 'Fix the defect: `page` drops the last item of every page.', requirements: [], task: TASK, cwd: root, session: SESSION_A, channel: 'hook', scratchpadDir: scratchpad }),
+    root, engine, runner, check, stop,
+    start: () => engine.start({ skill: 'task', text: 'Fix the defect: `page` drops the last item of every page. iteration 1', requirements: [], task: TASK, cwd: root, session: SESSION_A, channel: 'hook', scratchpadDir: scratchpad }),
     ledger,
     skip: async () => {
       const print = (await ledger()).findLast((entry) => entry.kind === 'gate' && entry['gate'] === 'review-offer');
-      return engine.advance({ task: TASK, session: SESSION_A, cause: 'gate-hook', answers: [{ gate: 'review-offer', option: 'skip — verification incomplete', instance: print!.id }], scratchpadDir: scratchpad });
+      return engine.advance({ task: TASK, cause: 'gate-hook', answers: [{ gate: 'review-offer', option: 'skip — verification incomplete', instance: print!.id }], scratchpadDir: scratchpad });
     },
+    work: (step = 'change') => readFile(path.join(root, '.ambicode', 'tasks', TASK, 'steps', `work-${step}.md`), 'utf8'),
     write: (file: string, text: string) => writeFile(path.join(root, file), text),
     dispose: async () => {
       await rm(path.dirname(root), { recursive: true, force: true });
@@ -92,35 +90,33 @@ const trail = (ledger: readonly LedgerEntry[]): string =>
   }).join(' · ');
 
 describe('task route on ts-off-by-one (integration, test 18)', () => {
-  it('07-R4/07-C4/07-F2/07-R7/07-S1: ground → red → green → unconfigured format → offer → skip → report', async () => {
+  it('07-R4/07-C4/07-F2/07-R7/07-S1: ground → change (green) → automatic unconfigured format → offer → skip → report', async () => {
     const t = await offByOne();
     try {
-      const red = await t.start();
-      assert.equal(red.position, 'red');
-      assert.match(red.text, /1 file\(s\) already changed stay out of this task's review/);
-      assert.doesNotMatch(red.text, /git grep|Callers/);
+      const first = await t.start();
+      assert.equal(first.position, 'change');
+      const work = await t.work();
+      assert.match(work, /1 file\(s\) already changed stay out of this task's review/);
+      assert.doesNotMatch(work, /git grep|Callers/);
+      assert.doesNotMatch(first.text, /already changed|## baseline/);
 
       await t.write(SPEC, "const { page } = require('../src/page');\n\ntest('full page', () => {\n  expect(page([1, 2, 3, 4], 0, 2)).toEqual([1, 2]);\n});\n");
-      t.runner.out = { exitCode: 1, stdout: FAILING };
-      assert.equal((await t.check('red'))?.position, 'green');
-
       await t.write('src/page.js', 'module.exports.page = (items, index, size) => items.slice(index * size, (index + 1) * size);\n');
       t.runner.out = { exitCode: 0, stdout: PASSING };
-      assert.equal((await t.check('green'))?.position, 'green', 'green also needs format');
-      const offer = await t.format();
+      const offer = await t.check('green');
       assert.equal(offer?.position, 'review-offer');
       assert.match(offer?.text ?? '', /Review estimate: working tree/);
 
       const write = await t.skip();
       assert.equal(write.position, 'write');
-      assert.match(write.text, /^Evidence$/m);
-      assert.match(write.text, /^Not verified$/m);
-      assert.match(write.text, /independent review skipped — verification incomplete/);
-      assert.match(write.text, /not formatted: app\/format \(unconfigured\)/);
+      assert.match(write.text, /^Checks\n- app\/unit: passed\n- no formatter configured$/m);
+      assert.match(write.text, /^Review\n- skipped by you$/m);
+      assert.match(write.text, /^Not verified\n- independent review skipped — verification incomplete$/m);
+      assert.doesNotMatch(write.text, /Evidence|not formatted|green exit/);
 
       const ledger = await t.ledger();
       const checks = ledger.filter((entry) => entry.kind === 'check');
-      assert.deepEqual(checks.map((entry) => [entry['phase'], entry['exit']]), [['red', 1], ['green', 0]]);
+      assert.deepEqual(checks.map((entry) => [entry['phase'], entry['exit']]), [['green', 0]]);
       assert.deepEqual(ledger.filter((entry) => entry.kind === 'baseline').map((entry) => (entry['dirty'] as { path: string }[]).map((dirty) => dirty.path)), [['src/page.js']]);
       const report = write.text.split('## report\n')[1]!.split('\n\n## ')[0]!;
       const allowed = await t.stop(`# Task report\n\n**Done**: the last item stays on its page. All tests pass.\n\n**Remaining**: none\n\n${report}`);

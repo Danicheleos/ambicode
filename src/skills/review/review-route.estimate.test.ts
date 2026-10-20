@@ -10,7 +10,7 @@ const A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const TASK = 'ORD-17';
 const SHIPPED = await readFile(path.join(REPO_ROOT, 'routes', 'review', 'review.yaml'), 'utf8');
 const STEPS: Record<string, string> = {};
-for (const name of ['review/fetch', 'review/readback', 'review/agent', 'review/run']) STEPS[`routes/${name}.md`] = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
+for (const name of ['review/fetch', 'review/readback', 'review/agent', 'review/agent-work']) STEPS[`routes/${name}.md`] = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
 
 describe('review route, model-typed estimate answer (08-P3)', () => {
   it('08-P3: a later model route next --answer estimate=run is declined and no reviewer step runs', async () => {
@@ -21,7 +21,7 @@ describe('review route, model-typed estimate answer (08-P3)', () => {
       await fx.repo.write('src/a.ts', 'export const a = 2;\n');
       const started = await fx.engine.start({ skill: 'review', text: 'review it', requirements: [], task: TASK, cwd: fx.repo.root, session: A, channel: 'hook', scratchpadDir: fx.scratchpad });
       assert.equal(started.position, 'estimate');
-      const next = await fx.engine.advance({ task: TASK, session: A, cause: 'route-next', answers: [{ gate: 'estimate', option: 'run' }], scratchpadDir: fx.scratchpad });
+      const next = await fx.engine.advance({ task: TASK, cause: 'route-next', answers: [{ gate: 'estimate', option: 'run' }], scratchpadDir: fx.scratchpad });
       const declined = (await fx.kinds(TASK, 'declined')).filter((entry) => entry['gate'] === 'estimate');
       assert.deepEqual(declined.map((entry) => [entry['answer'], entry['reason']]), [['run', 'acting-needs-human']]);
       assert.equal((await fx.kinds(TASK, 'acceptance')).filter((entry) => entry['gate'] === 'estimate').length, 0);

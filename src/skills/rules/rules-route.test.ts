@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import YAML from 'yaml';
 import { parseArgs } from '#util/args';
+import { gapsOf } from '#modules/evidence/report/report';
 import { runPolicyCheck, POLICY_CHECK_OPTIONS } from '#cli/commands/policy/policy-check';
 import { routeTools } from '#cli/commands/route/route';
 import { runRulesApply, RULES_APPLY_OPTIONS } from '#cli/commands/policy/rules';
@@ -13,6 +14,7 @@ import { NodeProcessRunner } from '#platform/ports/node-process-runner';
 import { nodeFileSystem } from '#platform/ports/filesystem';
 import { initConfig } from '#testing/fixtures/init-config';
 import { readLedger } from '#platform/ledger/ledger';
+import { recordInit } from '#modules/evidence/init-entry';
 import { REPO_ROOT } from '#testing/paths';
 import type { Runtime } from '#types/composition';
 import type { LedgerEntry } from '#types/modules/evidence';
@@ -43,7 +45,7 @@ async function world(options: { text?: string; headless?: boolean } = {}) {
   const runtime: Runtime = await createRuntime({ cwd: root });
   await initConfig(runtime);
   const scratchpadDir = await runtime.fs.temporaryDirectory('ambicode-scratch-');
-  const { engine } = await routeTools(runtime, null);
+  const { engine } = await routeTools(runtime);
   const ledger = (task = TASK): Promise<LedgerEntry[]> => readLedger(nodeFileSystem, path.join(root, '.ambicode', 'tasks', task));
   const kinds = async (kind: string): Promise<LedgerEntry[]> => (await ledger()).filter((entry) => entry.kind === kind);
   const draft = (name: string, text: string): Promise<void> => writeFile(path.join(root, '.ambicode', 'policies', 'drafts', name), text).catch(async () => {
@@ -63,7 +65,7 @@ async function world(options: { text?: string; headless?: boolean } = {}) {
     /** A hook-bound answer to the latest print of a gate, as the AskUserQuestion hook records it. */
     async answer(gate: string, option: string) {
       const print = (await ledger()).findLast((entry) => entry.kind === 'gate' && entry['gate'] === gate)!;
-      return engine.advance({ task: TASK, session: SESSION, cause: 'gate-hook', answers: [{ gate, option, instance: print.id }], scratchpadDir });
+      return engine.advance({ task: TASK, cause: 'gate-hook', answers: [{ gate, option, instance: print.id }], scratchpadDir });
     },
     check: (extra: readonly string[] = ['--task', TASK]) => runPolicyCheck(runtime, parseArgs('policy check', ['--drafts', ...extra], POLICY_CHECK_OPTIONS)),
     apply: () => runRulesApply(runtime, parseArgs('rules apply', ['--task', TASK], RULES_APPLY_OPTIONS)),
@@ -133,15 +135,48 @@ describe('09-T1: the rules route', () => {
     }
   });
 
-  it('09-T1: a free-text answer at sources revises discover with the named files', async () => {
+  it('a hook answer in another case or with (Recommended) is the declared option, not free text', async () => {
+    for (const spelled of ['Use these sources', 'USE THESE SOURCES (Recommended)']) {
+      const w = await world();
+      try {
+        await w.start();
+        const next = await w.answer('sources', spelled);
+        assert.equal(next.position, 'draft', spelled);
+        assert.equal((await w.kinds('revise')).length, 0, spelled);
+        assert.equal((await w.kinds('acceptance')).at(-1)?.['answer'], 'use these sources');
+        assert.equal((await w.kinds('gate')).filter((entry) => entry['gate'] === 'sources').length, 1, 'the gate is printed once');
+      } finally {
+        await w.dispose();
+      }
+    }
+  });
+
+  it('the route runs on task init beside init\'s own entries', async () => {
+    const w = await world();
+    try {
+      await recordInit(w.runtime, 'init', 'config validate', 'ok');
+      const first = await w.start({ task: 'init' });
+      assert.equal(first.position, 'sources');
+      const print = (await w.ledger('init')).findLast((entry) => entry.kind === 'gate')!;
+      const next = await w.engine.advance({ task: 'init', cause: 'gate-hook', answers: [{ gate: 'sources', option: 'Use these sources', instance: print.id }], scratchpadDir: w.scratchpad });
+      assert.equal(next.position, 'draft');
+      assert.deepEqual((await w.ledger('init')).filter((entry) => entry.kind === 'init').map((entry) => entry['what']), ['config validate']);
+    } finally {
+      await w.dispose();
+    }
+  });
+
+  it('a free-text answer at sources names the files the drafter reads, with no second print', async () => {
     const w = await world({ text: '' });
     try {
-      const first = await w.start();
-      const second = await w.answer('sources', 'CONTRIBUTING.md');
-      assert.equal(second.position, 'sources');
-      assert.match(second.text, /Named in the request: CONTRIBUTING\.md/);
-      assert.deepEqual((await w.kinds('revise')).at(-1)?.['args'], { source: ['CONTRIBUTING.md'] });
-      assert.doesNotMatch(first.text, /Named in the request/);
+      await mkdir(path.join(w.root, '.claude'), { recursive: true });
+      await writeFile(path.join(w.root, '.claude/CLAUDE.md'), '# Rules\n');
+      await w.start();
+      const next = await w.answer('sources', '.claude/CLAUDE.md');
+      assert.equal(next.position, 'draft');
+      assert.match(next.text, /Named in the request: \.claude\/CLAUDE\.md/);
+      assert.equal((await w.kinds('revise')).length, 0);
+      assert.equal((await w.kinds('gate')).filter((entry) => entry['gate'] === 'sources').length, 1);
     } finally {
       await w.dispose();
     }
@@ -149,7 +184,7 @@ describe('09-T1: the rules route', () => {
 });
 
 describe('09-T5: the walk-through on ts-feature-boundary', () => {
-  it('09-T1: 09-T5: 09-T6: discover, a bad quote fails the check, the fix passes, Apply all wires the pack', async () => {
+  it('09-T1: 09-T5: 09-T6: discover, a bad quote is shown at the table, Apply with changes reruns the draft, the fix passes, Apply all wires the pack', async () => {
     const w = await world();
     try {
       await atDraft(w);
@@ -158,10 +193,13 @@ describe('09-T5: the walk-through on ts-feature-boundary', () => {
       const failed = await w.check();
       assert.equal(failed.ok, false);
       assert.ok(failed.diagnostics.some((diagnostic) => diagnostic.code === 'pack-quote-missing'));
-      assert.equal(failed.next, undefined, 'a failing check records nothing and runs no tail');
+      assert.match(failed.next ?? '', /team-services\/tests-beside: not migrated: pack skipped \(pack-quote-missing\)/, 'the failing check is recorded once and its failures reach the table');
       assert.deepEqual(failed.drafts?.notMigrated.map((entry) => entry.rule), ['team-services/tests-beside']);
-      assert.equal(await w.position(), 'draft');
+      assert.equal(await w.position(), 'rules-table');
+      assert.match(gapsOf(await w.ledger()).join('\n'), /rules drafts: 1 check errors/);
+      assert.equal((await w.kinds('step')).filter((entry) => entry['step'] === 'draft' && entry['status'] === 'delivered').length, 1, 'no automatic second draft');
 
+      assert.equal((await w.answer('rules-table', 'Apply with changes')).position, 'draft');
       await w.draft('team-services.yaml', GOOD);
       const passed = await w.check();
       assert.equal(passed.ok, true);
@@ -174,12 +212,15 @@ describe('09-T5: the walk-through on ts-feature-boundary', () => {
       const accepted = await w.answer('rules-table', 'Apply all');
       assert.equal(accepted.position, 'apply');
       assert.match(accepted.text, /rules apply --task rules-1/);
+      assert.doesNotMatch(accepted.text, /route next/, 'route next after rules apply fails with route-not-open');
+      assert.match(accepted.text, /no route command is needed/);
       assert.doesNotMatch(await w.config(), /team-services/, 'the answer alone wires nothing');
 
       const applied = await w.apply();
       assert.equal((applied.packs as unknown[]).length, 1);
       assert.deepEqual((applied.packs as { id: string; path: string; rules: number }[])[0], { id: 'team-services', path: `${policies}/team-services.yaml`, rules: 2 });
       assert.match(applied.text, /team-services/);
+      assert.match(applied.text, /^- team-services\/no-direct-transport: \S.*$/m, 'each applied rule is listed with its instruction');
       assert.equal(await w.position(), 'complete');
       assert.equal(await w.exists(`${policies}/team-services.yaml`), true);
       assert.equal(await w.exists(`${policies}/drafts/team-services.yaml`), false);
@@ -187,11 +228,9 @@ describe('09-T5: the walk-through on ts-feature-boundary', () => {
       assert.ok(wired.includes('.ambicode/policies/team-services.yaml'));
       const strip = (text: string) => { const { projects, ...rest } = YAML.parse(text) as { projects: Record<string, unknown>[] }; return { ...rest, projects: projects.map(({ policyFiles: _ignored, ...project }) => project) }; };
       assert.deepEqual(strip(wired), strip(before), 'everything but policyFiles is kept');
-      const note = await readFile(path.join(w.root, '.ambicode', 'tasks', TASK, 'steps', 'rules-apply.md'), 'utf8');
-      assert.match(note, /<!-- ambicode rules sha256:[0-9a-f]+ -->/);
 
       const entries = await w.ledger();
-      assert.equal(entries.filter((entry) => entry.kind === 'policy' && entry['stage'] === 'drafts').length, 1, 'only the clean check is recorded');
+      assert.equal(entries.filter((entry) => entry.kind === 'policy' && entry['stage'] === 'drafts').length, 2, 'the red check and the clean one after the human answer');
       assert.equal(entries.filter((entry) => entry.kind === 'policy' && entry['stage'] === 'apply').length, 1);
     } finally {
       await w.dispose();
@@ -209,7 +248,7 @@ describe('09-T2: a human who does not apply', () => {
       const closed = await w.answer('rules-table', 'Discard drafts');
       assert.equal(closed.position, 'complete');
       assert.equal(await w.exists('.ambicode/policies/drafts/team-services.yaml'), true);
-      assert.equal((await codeOf(w.apply())).code, 'session-unbound', 'the closed route no longer owns the session');
+      assert.equal((await codeOf(w.apply())).code, 'rules-apply-unconfirmed', 'the closed route confirms nothing');
       assert.doesNotMatch(await w.config(), /team-services/);
     } finally {
       await w.dispose();
@@ -287,10 +326,11 @@ describe('09-T4: the object the answer consented to', () => {
     }
   });
 
-  it('09-T4: with no route at all rules apply is session-unbound, and a route of another skill is no-rules-route', async () => {
+  it('09-T4: on a task that does not exist rules apply is task-unknown, and a route of another skill is no-rules-route', async () => {
     const w = await world();
     try {
-      assert.equal((await codeOf(w.apply())).code, 'session-unbound');
+      assert.equal((await codeOf(w.apply())).code, 'task-unknown');
+      assert.equal(await w.exists(`.ambicode/tasks/${TASK}`), false);
       await w.start({ skill: 'investigate', text: 'how do invoices work', task: TASK });
       const refused = await codeOf(w.apply());
       assert.equal(refused.code, 'rules-apply-unconfirmed');
@@ -301,23 +341,24 @@ describe('09-T4: the object the answer consented to', () => {
   });
 });
 
-describe('09-T3: a permanently bad quote', () => {
-  it('09-T3: exactly 3 draft deliveries, then the table lists the rule as not migrated and Apply all is refused', async () => {
+describe('09-T3: a bad quote', () => {
+  it('09-T3: the check runs once, the table lists the pack as not migrated, and Apply all wires nothing from it', async () => {
     const w = await world();
     try {
       await atDraft(w);
       await w.draft('team-services.yaml', pack('team-services', [rule('no-direct-transport', 'Keep services apart from the transport layer.', QUOTE), rule('tests-beside', 'Pair every service function with a test.', BAD)]));
-      assert.equal((await w.check()).ok, false);
-      let table = '';
-      for (let attempt = 0; attempt < 3; attempt += 1) table = (await w.engine.advance({ task: TASK, session: SESSION, cause: 'route-next', scratchpadDir: w.scratchpad })).text;
+      const checked = await w.check();
+      assert.equal(checked.ok, false);
+      const table = checked.next ?? '';
       const delivered = (await w.kinds('step')).filter((entry) => entry['step'] === 'draft' && ['delivered', 'repeated'].includes(String(entry['status'])));
-      assert.equal(delivered.length, 3);
-      assert.ok((await w.kinds('limit')).some((entry) => entry['step'] === 'draft'));
+      assert.equal(delivered.length, 1);
+      assert.equal((await w.kinds('limit')).length, 0);
       assert.equal(await w.position(), 'rules-table');
-      assert.match(table, /team-services\/tests-beside: not migrated: pack-quote-missing: not in file/);
-      assert.match(table, /team-services\/no-direct-transport: applied/);
+      assert.match(table, /team-services\/tests-beside: not migrated: pack skipped \(pack-quote-missing\)/);
+      assert.match(table, /team-services\/no-direct-transport: not migrated: pack skipped \(pack-quote-missing\)/);
       await w.answer('rules-table', 'Apply all');
-      assert.equal((await codeOf(w.apply())).code, 'rules-apply-unconfirmed', 'no clean check was recorded, so there is nothing the answer consented to');
+      const applied = await w.apply();
+      assert.deepEqual(applied.skipped, [{ file: '.ambicode/policies/drafts/team-services.yaml', reason: 'pack-quote-missing' }]);
       assert.equal(await w.exists('.ambicode/policies/team-services.yaml'), false);
     } finally {
       await w.dispose();

@@ -1,7 +1,6 @@
 # Version compatibility
 
-What AMBICODE was built and observed against. Every capability claim in
-`src/modules/checks/selection/adapters.ts` points here, and each row says how it was established:
+What AMBICODE was built and observed against. Each row says how a capability was established:
 **observed** means it was exercised in this environment, **unverified** means the
 code is written against documented behaviour that nobody has run here yet.
 
@@ -21,22 +20,38 @@ Git is invoked with `LC_ALL=C` and `LANG=C`. Git is translated, and AMBICODE
 matches its own diagnostics against English text; the pinned locale keeps that
 true on a localised machine.
 
+## Implementer
+
+The task route's `change` and `fix` steps run in the plugin subagent
+`agents/implementer.md` (tools `Read, Grep, Glob, Edit, Write, Bash`). It reads
+the work file the step wrote and records its green check with the `check`
+command. Unlike the reviewer it can edit the checkout and run commands, so the
+guard and the user's permissions apply to it as to the main session. While it
+runs, `check` records without advancing the route (held while the route chain's
+latest step entry is the step's launch and no unanswered gate has been printed
+since), so no step or gate text reaches it: it cannot ask the user. No hook
+fires on its return (the client may run it in the background): the main session
+runs `route next`, and three of those without a green check release the step as
+a gap.
+
 ## Reviewer isolation
 
 The reviewer is a plugin subagent, `agents/reviewer.md`, with the tool list
-`Read, Grep, Glob`. It has no command-running tool, no MCP tool and no way to
-post. AMBICODE spawns no `claude` process, passes no flags and builds no
+`Read, Grep, Glob, Write`. `Write` is there for its answer file; the guard
+refuses any other file tool call from this agent (`agent_type`, taken from
+Claude Code's hook input) and it has no Bash. It has no MCP tool and
+no way to post. AMBICODE spawns no `claude` process, passes no flags and builds no
 environment for it.
 
 The subagent runs inside the user's own session, so the boundary is the
 tool allowlist in the agent file and nothing stronger: the session's hooks,
 settings and managed policy still apply to it. It reads the checkout and the
-diff file its request names. It cannot run commands or post, but it can `Read`
+brief its request names. It cannot post, but it can `Read`
 any file the session can. That is a property of Claude Code's tool permissions,
 not something AMBICODE enforces.
 
-The answer is not trusted. Claude pastes the subagent's JSON block into
-`review record --task <slug>`, which validates every finding against the pinned
+The answer is not trusted. The subagent writes its JSON block to `answer.json` in its review folder;
+`route next` reads it and validates every finding against the pinned
 change (path, line, excerpt, cited rules) and records a failed review when the
 block is missing or invalid. Fixtures for answer shapes are in
 `fixtures/reviewer-envelopes/`.
@@ -66,20 +81,16 @@ requirement components.
 
 ## GitLab merge requests
 
-AMBICODE has no GitLab client, and no `glab` or GitHub code. A merge request
-reaches a review through the GitLab MCP server connected to the Claude
-session: the route asks Claude to call the server's merge-request and diff
-tools, and the `PostToolUse` hook on `mcp__.*` records the diff response as
-`reviews/mr-diff.patch` and `mr-diff.json` in the task directory
-(`src/modules/review/snapshot/mr-capture.ts`). `review --mr` reads that capture
-and refuses with `mr-diff-missing` when there is none. Publication is the
-`publish` gate followed by a model step that posts through the same MCP
-server.
+A merge request reaches a review through the `glab` CLI
+(`src/platform/gitlab/glab.ts`): the route's `mr-fetch` step runs
+`glab mr diff --raw` and `glab api projects/<project>/merge_requests/<iid>`
+and writes `reviews/mr-diff.patch` and `mr-diff.json` in the task directory.
+Publication is the `publish` gate followed by a code step that posts each
+selected finding with `glab api -X POST .../discussions`. Both fail with
+`mr-fetch-failed` / `mr-publish-failed` and glab's stderr.
 
-Not verified here: the response shapes of any particular GitLab MCP server
-beyond the unit fixtures in `mr-capture.test.ts`, and a live merge request
-end to end. The capture accepts a `changes[]` list or a unified-diff string,
-and refuses a response it cannot section.
+Not verified here: a live merge request end to end. The tests fake the process
+runner; the `glab` argument shapes come from `glab api --help`.
 
 ## Skills
 
@@ -111,10 +122,10 @@ current transcript.
 ## Hooks
 
 The plugin ships one hook manifest, `hooks/hooks.json`, registering seven
-events with fourteen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`
-and `AskUserQuestion`), `PreToolUse` (all routed to
+events with fourteen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
+`AskUserQuestion` and `Glob`), `PreToolUse` (all routed to
 `${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs`: `Bash` with the `if` rows `git *`,
-`glab mr*`, `*.ambicode/*`, `*ambicode.mjs*` and `rm *`, then `Write|Edit|MultiEdit|NotebookEdit`),
+`glab mr*`, `*.ambicode/*` and `*ambicode.mjs*`, then `Write|Edit|MultiEdit|NotebookEdit`),
 `SessionStart` (matcher `startup|resume|clear|fork`), `UserPromptSubmit`,
 `Stop`, `PostCompact` and `SessionEnd`. Every entry except `PreToolUse` runs in
 exec form through command `node` with arguments
@@ -134,9 +145,9 @@ subagent invocation, absent for the main agent), `cwd`, `scratchpad_dir`,
 "…"}}` — the documented contract for surfacing text back into the
 conversation from a hook, never a permission decision or a blocking exit
 code. The operating contract and the active route step are delivered once per
-context: one `delivered/<kind>` marker per session holds the last value
-delivered, and `SessionStart` and `PostCompact` clear them so both arrive again
-after a compaction or a fresh session.
+context, with a route launch or re-injection only: one `delivered/<kind>` marker
+per session holds the last value delivered, and `SessionStart` and `PostCompact`
+clear them so both arrive again after a compaction or a fresh session.
 
 A probe on 2026-10-05 (Claude Code 2.1.289, interactive dialog,
 `plan/migration-v6-reports/step-03/probe-p2-p48.md`) observed that a
@@ -150,15 +161,8 @@ subagent askers, and any other Claude Code version.
 A probe on 2026-10-06 (Claude Code 2.1.289, one `claude -p`, P17) blocked `Stop` once with both
 `reason` and `hookSpecificOutput.additionalContext`: the output validated, the reason reached the
 model as a "Stop hook feedback" user message, and `additionalContext` as a system reminder. `Stop`
-keeps its bounded reason plus `stop-check.md`; the list does not also go to `additionalContext`,
+keeps its bounded reason; the list does not also go to `additionalContext`,
 which would only repeat it. Record: `plan/migration-v6-reports/step-07/probe-p17.md`.
-
-One hook contract is relied on without being observed (probe postponed on 2026-10-07; the guard no longer rewrites input with `updatedInput`):
-
-- **The shape of a dismissed AskUserQuestion** (`isRejection` in `src/platform/claude/transcript.ts`). This
-  assumes an `is_error` tool_result whose text starts with "The user doesn't want to proceed with this tool
-  use." If the shape differs, a dismissed gate is never detected, and the route keeps waiting instead of
-  pausing with `exit{human, dismissed}`. Probe: `.tmp/probes/dismissal.mjs`.
 
 Which of them may *carry* the contract is not a free choice. Claude Code's
 hook-output schema has a `hookSpecificOutput` variant for only some events,
@@ -170,8 +174,7 @@ names are `PreToolUse`, `UserPromptSubmit`, `UserPromptExpansion`,
 `PermissionRequest`, `CwdChanged`, `FileChanged`, `MessageDisplay`,
 `Elicitation`, `ElicitationResult`, `WorktreeCreate`). Returning one from
 `PostCompact` is a hard validation failure the user sees on every compaction,
-not a silent no-op. So `PostCompact` resets and returns `{}`, `SessionStart`
-resets and delivers, and `UserPromptSubmit` delivers when the current epoch
+not a silent no-op. So `PostCompact` and `SessionStart` reset and return `{}`, and `UserPromptSubmit` delivers when the current epoch
 has not had it yet — which is what puts the contract back after a compaction.
 The marker dedup means it is sent once per epoch, not once per prompt, but the
 hook process itself does start on every user message (~190ms on the reference
@@ -265,7 +268,7 @@ Recorded per plan/11. No new runtime dependency was added for these.
 
 | Capability | Component | Evidence |
 |---|---|---|
-| CLI arguments | Node 24 `util.parseArgs` | Strict mode, positionals, `multiple` for repeatable `--requirement`, and `--` handled by the platform. Parsed once in `main` before `createRuntime`, so a rejected argument reaches no process or file (U27). Combination rules (`--branch` versus `--mr`, `--base` only with `--branch`) are applied in `main` immediately after parsing and still before `createRuntime`. Only commands that declare `positionals` (`route`, `check`, `format`, `policy check`) accept an operand; every other command rejects one. |
+| CLI arguments | Node 24 `util.parseArgs` | Strict mode, positionals, `multiple` for repeatable `--requirement`, and `--` handled by the platform. Parsed once in `main` before `createRuntime`, so a rejected argument reaches no process or file (U27). Combination rules (`--branch` versus `--mr`, `--base` only with `--branch`) are applied in `main` immediately after parsing and still before `createRuntime`. Only commands that declare `positionals` (`route`, `check`, `policy check`) accept an operand; every other command rejects one. |
 | Temporary directories | `FileSystem.temporaryDirectory` | The adapter owns the host location; no domain module calls `tmpdir()`. |
 | Process execution | `execa` behind `ProcessRunner` | See the dependency record below. |
 | Binary content | `isbinaryfile` on bytes | See the dependency record below. |
@@ -327,7 +330,7 @@ None recorded.
 |---|---|
 | A GitLab MCP server and a sandbox project | Merge-request capture and posting are covered by unit fixtures only. Prerequisite: a private test GitLab project with a merge request carrying added, renamed and deleted lines, and an authorized MCP server. |
 | Jira / Confluence MCP | Live requirement retrieval cannot be verified here. The normalization, provenance, failure and contradiction behaviour is unit-tested against fake evidence; that is not a live-MCP test and is not reported as one. |
-| Authorized model access | The native eval cases and the adjudication rubric exist under `evals/` and load. No arm has been run in this environment, so no finding has been scored. |
-| A live reviewer subagent | `review record` is exercised against pasted answers (unit tests, fixtures), which proves validation, not model output quality. |
+| Authorized model access | The native eval cases and the adjudication rubric exist under `evals/` and load. Runs of both arms are written to `evals/cases/results/`; the adjudication rubric has not been scored against them. |
+| A live reviewer subagent | Recording an answer file is exercised against pasted answers (unit tests, fixtures), which proves validation, not model output quality. |
 
 These are recorded as missing, not substituted with estimates.

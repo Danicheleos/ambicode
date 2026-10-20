@@ -6,16 +6,16 @@ import { FakeProcessRunner } from '#testing/fakes/fake-process-runner';
 import { runOne, shellArgv, shellQuote } from './run.ts';
 import { commandFor } from './check-command.ts';
 
-const project = { id: 'web', root: 'apps/web', paths: [], ecosystem: { languages: [], frameworks: [], packageManager: null }, include: [], exclude: [], rules: [], packs: [], policyFiles: [], commands: {}, checks: {} } as ProjectConfig;
+const project = { id: 'web', root: 'apps/web', paths: [], ecosystem: { languages: [], frameworks: [], packageManager: null }, include: [], exclude: [], ignored: [], packs: [], policyFiles: [], commands: {}, checks: {} } as ProjectConfig;
 const clock = { now: () => new Date(0), elapsed: () => 0 };
 
 const policy = (action: 'run' | 'propose' | 'forbid', reason?: string): ResolvedPolicy => ({
-  activity: 'task', projectId: 'web', packs: [], rules: [], prompts: [], diagnostics: [],
+  activity: 'task', projectId: 'web', packs: [], rules: [], diagnostics: [],
   commandDecisions: [{ command: 'unit', action, sources: [{ packId: 't', packReference: 't', action, ...(reason === undefined ? {} : { reason }) }] }],
 });
 
 const run = (runner: FakeProcessRunner, command = 'jest', resolved: ResolvedPolicy = policy('run')) =>
-  runOne({ runner, clock, repositoryRoot: '/repo', project, policy: resolved, commandId: 'unit', key: 'web/unit', command, timeoutSeconds: 60 });
+  runOne({ runner, clock, repositoryRoot: '/repo', project, policy: resolved, commandId: 'unit', key: 'web/unit', command, form: 'file', timeoutSeconds: 60 });
 
 describe('runOne', () => {
   it('hands the whole command string to the shell, in the project root, under the timeout', async () => {

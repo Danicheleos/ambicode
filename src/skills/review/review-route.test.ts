@@ -4,16 +4,16 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { parseArgs } from '#util/args';
-import { runReview, REVIEW_OPTIONS } from '#cli/commands/review/review';
 import { startTarget } from '#cli/commands/route/route';
 import { nodeFileSystem } from '#platform/ports/filesystem';
 import { loadRouteRegistry } from '#harness/definition/routes';
-import { buildReport } from '#modules/evidence/report/report';
-import { CHECK_TASK } from '#testing/fixtures/check-fixture';
+import { gapsOf } from '#modules/evidence/report/report';
+import { CHECK_CONFIG, CHECK_TASK } from '#testing/fixtures/check-fixture';
 import { taskFixture } from '#testing/fixtures/task-fixture';
 import { reviewRouteFixture } from '#testing/fixtures/review-route-fixture';
-import { reviewCommand } from './handlers.ts';
 import { SESSION_A } from '#testing/fixtures/ids';
+import { runHook } from '#hook/events/run-hook';
+import { HOOK_LIMIT } from '#harness/engine/execute';
 import { REPO_ROOT } from '#testing/paths';
 import { ROUTE_START_OPTIONS } from '#types/cli';
 import type { Handler } from '#types/harness';
@@ -24,8 +24,12 @@ const MR = 'https://gitlab.example.com/g/p/-/merge_requests/7';
 const TICKET = 'https://example.atlassian.net/browse/ORD-17';
 const STUB_ESTIMATE: Record<string, Handler> = { 'review.estimate': async () => ({ state: 'ok', payload: 'stub estimate' }) };
 
+const checksOf = (checks: string): string => CHECK_CONFIG.replace(/checks:[\s\S]*$/, `checks:\n${checks}`);
+const UNIT = (command: string): string => checksOf(`      unit: { all: null, file: "${command}" }\n      typecheck: { all: "tsc --noEmit", file: null }\n      format: { all: null, file: "fmt {file}" }\n`);
+
+// The fixture's own config has a propose and a forbid check, which would ask or refuse before the route reaches the reviewer.
 async function withReview(body: (t: Fixture) => Promise<void>, options: Parameters<typeof reviewRouteFixture>[0] = {}): Promise<void> {
-  const t = await reviewRouteFixture(options);
+  const t = await reviewRouteFixture({ config: UNIT('true {file}'), ...options });
   try {
     await body(t);
   } finally {
@@ -37,23 +41,25 @@ const prints = async (t: Fixture, gate: string) => (await t.kinds('gate')).filte
 const steps = async (t: Fixture, status: string): Promise<string[]> => (await t.kinds('step')).filter((entry) => entry['status'] === status).map((entry) => String(entry['step']));
 const code = (promise: Promise<unknown>): Promise<string | null> => promise.then(() => null, (error: { code?: string }) => error.code ?? 'other');
 const routeArgs = async (t: Fixture, task: string) => (await t.fx.kinds(task, 'route'))[0]?.['args'] as { target?: unknown; hash: string };
+const RUN = { answers: [{ gate: 'estimate', option: 'run' }] };
 const cli = (...argv: string[]) => parseArgs('route start', ['review', ...argv], ROUTE_START_OPTIONS);
 
 describe('review route: shape and start (08-R1, 08-R2, 08-R3)', () => {
   it('08-R1: routes/review/review.yaml has the contract steps, the estimate gate, loads with the registry and is packaged with its step files', async () => {
     const route = YAML.parse(await readFile(path.join(REPO_ROOT, 'routes', 'review', 'review.yaml'), 'utf8')) as { skill: string; version: number; steps: { id: string; actor: string; when?: string; needs?: string[]; repeat?: number; gate?: Record<string, unknown> }[] };
     assert.deepEqual([route.skill, route.version], ['review', 3]);
-    assert.deepEqual(route.steps.map((step) => [step.id, step.actor]), [['fetch', 'model'], ['ground', 'code'], ['mr-fetch', 'model'], ['estimate-step', 'code'], ['estimate', 'human'], ['review-cmd', 'code'], ['review-run', 'model'], ['brief', 'code'], ['review-agent', 'model'], ['readback', 'model'], ['publish-list', 'code'], ['publish', 'human'], ['publish-run', 'model']]);
+    assert.deepEqual(route.steps.map((step) => [step.id, step.actor]), [['fetch', 'model'], ['ground', 'code'], ['mr-fetch', 'code'], ['estimate-step', 'code'], ['estimate', 'human'], ['brief', 'code'], ['review-agent', 'model'], ['review-record', 'code'], ['readback', 'model'], ['publish-list', 'code'], ['publish', 'human'], ['publish-run', 'code']]);
     const gate = route.steps.find((step) => step.id === 'estimate')!.gate!;
     assert.deepEqual([gate['options'], gate['acting'], gate['default']], [['run', 'narrow', 'skip'], ['run'], 'skip']);
-    const run = route.steps.find((step) => step.id === 'review-run') as unknown as { when: string; produces: string[]; payload: string[]; needs?: unknown };
-    // The model runs the review itself; nothing waits on a check answer.
-    assert.deepEqual([run.when, run.produces, run.payload, run.needs], ['gate.estimate.is(run)', ['review'], ['review.command', 'context.list'], undefined]);
+    const brief = route.steps.find((step) => step.id === 'brief') as unknown as { when: string; run: string[] };
+    assert.deepEqual([brief.when, brief.run], ['gate.estimate.is(run)', ['review.pin', 'policy.stage(before-work, review)', 'script(brief)']]);
     assert.ok((await loadRouteRegistry(REPO_ROOT, nodeFileSystem)).route('review') !== null);
     assert.match(await readFile(path.join(REPO_ROOT, 'tools', 'package-candidate.mjs'), 'utf8'), /from: 'routes', extensions: \['\.yaml', '\.md'\]/);
-    const agent = route.steps.find((step) => step.id === 'review-agent') as unknown as { when: string; produces: string[]; instruction: string };
-    assert.deepEqual([agent.when, agent.produces, agent.instruction], ['gate.estimate.is(run)', ['review{recorded}'], 'file:routes/review/agent.md']);
-    for (const name of ['review/fetch', 'review/readback', 'review/agent']) assert.ok((await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8')).length > 0, name);
+    const agent = route.steps.find((step) => step.id === 'review-agent') as unknown as { when: string; produces?: string[]; instruction: string };
+    assert.deepEqual([agent.when, agent.produces, agent.instruction], ['gate.estimate.is(run)', undefined, 'file:routes/review/agent.md']);
+    const record = route.steps.find((step) => step.id === 'review-record') as unknown as { when: string; run: string; produces: string[] };
+    assert.deepEqual([record.when, record.run, record.produces], ['gate.estimate.is(run)', 'review.record', ['review{recorded}']]);
+    for (const name of ['review/fetch', 'review/readback', 'review/agent', 'review/agent-work']) assert.ok((await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8')).length > 0, name);
   });
 
   it('08-R2: one-target refusals happen before any route entry is written', async () => {
@@ -123,12 +129,12 @@ describe('review route: shape and start (08-R1, 08-R2, 08-R3)', () => {
 });
 
 describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
-  it('08-R4: answer skip completes the route without review-run, review-agent or readback and reports the skip under Not verified', async () => {
+  it('08-R4: answer skip completes the route without brief, review-agent or readback and reports the skip under Not verified', async () => {
     await withReview(async (t) => {
       await t.start();
       assert.equal((await t.hook('estimate', 'skip')).position, 'complete');
       const skipped = await steps(t, 'skipped');
-      for (const step of ['review-run', 'review-agent', 'readback']) assert.ok(skipped.includes(step), step);
+      for (const step of ['brief', 'review-agent', 'readback']) assert.ok(skipped.includes(step), step);
       assert.equal((await t.kinds('review')).length, 0);
       assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
     });
@@ -136,10 +142,14 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
 
   it('08-R4/S14: a headless start takes the default skip, starts no reviewer and the report carries default-taken', async () => {
     await withReview(async (t) => {
-      assert.equal((await t.start({ headless: true })).position, 'complete');
+      const ended = await t.start({ headless: true });
+      assert.equal(ended.position, 'complete');
+      assert.doesNotMatch(ended.text, /Name each/, 'prose naming gaps arms the Stop check without the sections it demands');
+      assert.match(ended.text, /\nNot verified\b[\s\S]*- estimate: default taken, "skip" \(headless\)/, 'the end print lists the gap the Stop hook checks');
+      assert.doesNotMatch(ended.text, /Evidence/);
       assert.deepEqual((await t.kinds('default-taken')).map((entry) => [entry['gate'], entry['answer'], entry['via']]), [['estimate', 'skip', 'headless']]);
       assert.equal((await t.kinds('review')).length, 0);
-      assert.match(buildReport(await t.ledger()).text, /estimate: default taken, "skip" \(headless\)/);
+      assert.match(gapsOf(await t.ledger()).join('\n'), /estimate: default taken, "skip" \(headless\)/);
     });
   });
 
@@ -159,7 +169,7 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
       assert.equal((await t.kinds('preanswer')).length, 0);
       assert.deepEqual((await t.kinds('declined')).map((entry) => [entry['gate'], entry['reason'], entry['via']]), [['estimate', 'acting-needs-human', 'flag']]);
       assert.equal((await t.kinds('review')).length, 0);
-      assert.equal((await steps(t, 'delivered')).includes('review-run'), false);
+      assert.equal((await steps(t, 'delivered')).includes('brief'), false);
     });
   });
 
@@ -174,17 +184,104 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
     });
   });
 
-  it('08-R5/S14: a trusted preanswer run is honoured at the printed instance; the advance delivers the review command and nothing is asked again', async () => {
+  it('08-R5/S14: a trusted preanswer run is honoured at the printed instance; the review is pinned in code, the reviewer step is next and nothing is asked again', async () => {
     await withReview(async (t) => {
-      const run = await t.start({ answers: [{ gate: 'estimate', option: 'run' }] });
-      assert.equal(run.position, 'review-run');
-      assert.match(run.text, /## review\.command\nreview --task ord-7/);
+      const run = await t.start(RUN);
+      assert.equal(run.position, 'review-agent');
+      assert.doesNotMatch(run.text, /review --task/);
+      assert.deepEqual((await t.kinds('review')).map((entry) => [entry['stage'], entry['route'] !== undefined]), [['pending', true]]);
+      assert.equal((await steps(t, 'delivered')).includes('review-run'), false);
       const print = (await prints(t, 'estimate'))[0]!;
       const preanswer = (await t.kinds('preanswer'))[0]!;
       assert.deepEqual((await t.kinds('acceptance')).map((entry) => [entry['gate'], entry['answer'], entry['via'], entry['instance'], entry['preanswer']]), [['estimate', 'run', 'prompt', print.id, preanswer.id]]);
       assert.equal((await prints(t, 'estimate')).length, 1);
-      assert.equal((await t.next()).position, 'review-run');
+      assert.equal((await t.next()).position, 'readback', 'route next ends the reviewer step and records its (missing) answer');
       assert.equal((await prints(t, 'estimate')).length, 1);
+      assert.deepEqual((await t.kinds('review')).map((entry) => entry['stage']), ['pending', 'recorded'], 'a second advance pins nothing again');
+    });
+  });
+
+  describe('the route runs the configured file-scoped checks itself', () => {
+    const reviewDir = (t: Fixture) => t.bundle;
+    const resultOf = async (t: Fixture) => JSON.parse(await readFile(path.join(reviewDir(t), 'result.json'), 'utf8')) as { checks: { key: string; exit: number }[]; omissions: string[]; status: string };
+
+    it('a check with a file form runs on the changed files and is recorded as a check entry; the all-only and format checks do not run; brief and result carry it', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start(RUN)).position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => [entry['key'], entry['files'], entry['exit'], entry['phase'], entry['route'] !== undefined]), [['app/unit', ['src/orders.ts'], 0, 'green', true]]);
+        assert.deepEqual((await resultOf(t)).checks.map((check) => [check.key, check.exit]), [['app/unit', 0]]);
+        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /- app\/unit: passed; on: src\/orders\.ts/);
+      }, { config: UNIT('true {file}') });
+    });
+
+    it('a failing check is recorded as a failure: the brief and the report mark it FAILED, the result names it and the review is partial', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start(RUN)).position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['exit']), [1]);
+        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /- app\/unit: FAILED \(exit 1\)/);
+        assert.match(await readFile(path.join(t.bundle, 'report.txt'), 'utf8'), /app\/unit green: exit 1.*FAILED/);
+        const result = await resultOf(t);
+        assert.equal(result.status, 'partial');
+        assert.match(result.omissions.join('\n'), /app\/unit failed with exit 1/);
+      }, { config: UNIT('false {file}') });
+    });
+
+    it('no check with a command: nothing runs, no check entry, and the brief says no check was recorded', async () => {
+      const none = CHECK_CONFIG.replace(/checks:[\s\S]*$/, 'checks:\n      lint: { all: null, file: null }\n      unit: { all: null, file: null }\n');
+      await withReview(async (t) => {
+        assert.equal((await t.start(RUN)).position, 'review-agent');
+        assert.deepEqual(await t.kinds('check'), []);
+        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /No check recorded for this task/);
+      }, { config: none });
+    });
+
+    it('in a repository with two projects only the project the change touches runs checks', async () => {
+      const second = `  - id: web
+    root: "web"
+    paths: [web/]
+    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }
+    commands: { dev: "npm run dev" }
+    checks:
+      unit: { all: null, file: "true {file}" }
+`;
+      await withReview(async (t) => {
+        // policy.stage still asks which project (it did before the pin moved into code); the checks ran before it, on the touched project only.
+        await t.start(RUN);
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['key']), ['app/unit']);
+      }, { config: `${UNIT('true {file}')}${second}` });
+    });
+
+    const E2E = (command: string): string => checksOf(`      unit: { all: null, file: "true {file}" }\n      e2e: { all: null, file: "${command}" }\n`);
+
+    it('a check that needs approval asks the user before the review is pinned; approving runs it once, and the checks that already ran are not run again', async () => {
+      await withReview(async (t) => {
+        const asked = await t.start(RUN);
+        assert.equal(asked.position, 'brief');
+        assert.deepEqual((await prints(t, 'check-only-unauthorized')).length, 1);
+        assert.equal((await t.kinds('review')).length, 0);
+        const agent = await t.hook('check-only-unauthorized', 'approve');
+        assert.equal(agent.position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['key']).sort(), ['app/e2e', 'app/unit']);
+        assert.equal((await t.kinds('review')).length, 1);
+      }, { config: E2E('true {file}') });
+    });
+
+    it('declining that question records no check, says so in the result, and the review goes on', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start(RUN)).position, 'brief');
+        assert.equal((await t.hook('check-only-unauthorized', 'decline')).position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['key']), ['app/unit']);
+        assert.match((await resultOf(t)).omissions.join('\n'), /app\/e2e was not run: declined/);
+      }, { config: E2E('true {file}') });
+    });
+
+    it('a check the policy forbids is not run and is named in the result; the others still run', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start(RUN)).position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['key']), ['app/unit']);
+        assert.deepEqual((await t.kinds('limit')).map((entry) => entry['which']), ['check-forbidden']);
+        assert.match((await resultOf(t)).omissions.join('\n'), /app\/lint was not run: check-only-unauthorized/);
+      }, { config: checksOf('      unit: { all: null, file: "true {file}" }\n      lint: { all: null, file: "true {file}" }\n') });
     });
   });
 
@@ -192,38 +289,39 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
     await withReview(async (t) => {
       await t.start();
       const run = await t.hook('estimate', 'run');
-      assert.equal(run.position, 'review-run');
-      assert.equal((await t.next()).position, 'review-run');
+      assert.equal(run.position, 'review-agent');
       assert.equal((await t.synthetic([], { stage: 'recorded' })).position, 'readback');
       assert.equal((await prints(t, 'estimate')).length, 1, 'nothing is asked again');
     });
   });
 
-  it('B7: a review run needs no route next: the estimate answer and one review reach the reviewer step, and `review record` reaches readback, each in one message, and Stop after the final message closes the route', async () => {
+  it('B7: the estimate answer reaches the reviewer step in one message that launches the subagent on its work file, which holds the brief path and the answer file; a recorded review reaches readback and Stop after the final message closes the route', async () => {
     await withReview(async (t) => {
       await t.start();
-      await t.hook('estimate', 'run');
-      const agent = await t.synthetic([], { stage: 'pending' });
+      const agent = await t.hook('estimate', 'run');
       assert.equal(agent.position, 'review-agent');
       assert.match(agent.text, /ambicode:reviewer/);
-      assert.match(agent.text, /diff: .*changed\.diff/);
-      assert.match(agent.text, /brief: .*brief\.md/);
-      assert.match(agent.text, /review record --task ord-7/);
-      assert.doesNotMatch(agent.text, /route next/);
+      assert.doesNotMatch(agent.text, /diff:|brief: /);
+      assert.match(agent.text, /Review the change described in .+work-review-agent\.md/);
+      assert.match(agent.text, /Then: launch the subagent on .+work-review-agent\.md; when it returns, run .+route next --task ord-7/);
+      const work = await readFile(path.join(t.dir, 'steps', 'work-review-agent.md'), 'utf8');
+      assert.match(work, /## script:brief\nbrief: .*brief\.md/);
+      assert.match(work, /answer: .*answer\.json/);
+      assert.doesNotMatch(work, /review record|Run commands from|review my change/);
       const readback = await t.synthetic([], { stage: 'recorded' });
       assert.match(readback.text, /Review read-back/);
       assert.doesNotMatch(readback.text, /Review page/);
       assert.doesNotMatch(readback.text, /route next/);
       const steps = (await t.kinds('step')).map((entry) => `${entry['step']}:${entry['status']}`);
       assert.ok(steps.includes('review-agent:delivered') && steps.includes('readback:delivered'), steps.join(' '));
-      assert.notEqual(await t.fx.engine.deliver(CHECK_TASK, SESSION_A, t.fx.scratchpad), null, 'a resume or another prompt does not close it');
+      assert.notEqual(await t.fx.engine.deliver(CHECK_TASK, t.fx.scratchpad), null, 'a resume or another prompt does not close it');
       assert.equal((await t.kinds('exit')).length, 0);
-      await t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad });
+      await t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad }, { repositoryRoot: t.fx.repo.root, where: '.' });
       assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
     });
   });
 
-  it('08-R5: the delivered command names the task and the narrowing last used; narrow reprints the gate with the hint', async () => {
+  it('08-R5: the pin applies the narrowing last used; narrow reprints the gate with the hint', async () => {
     await withReview(async (t) => {
       await t.start();
       const bare = await t.hook('estimate', 'narrow');
@@ -234,27 +332,30 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', () => {
       assert.match(narrowed.text, /narrowed: --exclude 'docs\/\*\*' --only 'src\/\*\*'/);
       assert.equal((await prints(t, 'estimate')).length, 3);
       const run = await t.hook('estimate', 'run');
-      assert.equal(run.position, 'review-run');
-      assert.match(run.text, /review --task ord-7 --only 'src\/\*\*' --exclude 'docs\/\*\*'/);
+      assert.equal(run.position, 'review-agent');
+      const result = JSON.parse(await readFile(path.join(t.bundle, 'result.json'), 'utf8')) as { omissions: string[] };
+      assert.match(result.omissions.join('\n'), /narrowed on request: only paths matching "src\/\*\*"/);
+      assert.match(result.omissions.join('\n'), /narrowed on request: paths matching "docs\/\*\*"/);
     });
   });
 
-  it('08-R5: the delivered command names the route target: --branch with its base, or --mr with its url', async () => {
+  // Reproduces: a flag answer takes the model revise path, which the target's default repeat 1 refuses. Not fixed (task-lifecycle P3).
+  it('08-R5: narrow given by --answer flag reprints the estimate gate instead of hitting the repeat limit', { todo: true }, async () => {
     await withReview(async (t) => {
-      await t.start({ target: { branch: true, base: 'main', mr: null } });
-      assert.match((await t.hook('estimate', 'run')).text, /review --task ord-7 --branch --base 'main'/);
+      await t.start();
+      const narrowed = await t.next({ answers: [{ gate: 'estimate', option: 'narrow' }] });
+      assert.deepEqual((await t.kinds('limit')).map((entry) => [entry['which'], entry['step']]), []);
+      assert.equal(narrowed.position, 'estimate');
     });
-    await withReview(async (t) => {
-      assert.equal((await t.start({ target: { branch: false, base: null, mr: MR } })).position, 'mr-fetch');
-      await t.next();
-      assert.match((await t.hook('estimate', 'run')).text, new RegExp(`review --task ord-7 --mr '${MR.replaceAll('/', '\\/')}'`));
-    }, { handlers: STUB_ESTIMATE });
   });
 
-  it('08-R5: reviewCommand carries no --approve and no target for uncommitted work', () => {
-    const args = { text: '', requirements: [], project: null, plan: null, fromDraft: null, answers: [], headless: false, hasRequirement: false, hash: 'h' };
-    assert.equal(reviewCommand('ord-7', args, []), 'review --task ord-7');
-    assert.equal(reviewCommand('ord-7', { ...args, target: { branch: true, base: null, mr: null } }, []), 'review --task ord-7 --branch');
+  it('08-R5: the pin takes the route target: a --branch review pins the branch, not the working tree', async () => {
+    await withReview(async (t) => {
+      await t.start({ target: { branch: true, base: 'HEAD~1', mr: null } });
+      assert.equal((await t.hook('estimate', 'run')).position, 'review-agent');
+      const result = JSON.parse(await readFile(path.join(t.bundle, 'result.json'), 'utf8')) as { target: { kind: string } };
+      assert.equal(result.target.kind, 'branch');
+    }, { dirty: false });
   });
 
 });
@@ -263,29 +364,32 @@ describe('review route: step texts, ceilings and the ignore warning (08-R6, 08-B
   const read = async (name: string): Promise<string> => (await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8')).replaceAll('{cli}', `node "${REPO_ROOT}/scripts/ambicode.mjs"`).replaceAll('{task}', CHECK_TASK);
 
   it('08-R6/08-B1: each review step text is at most 1,500 characters after inclusion', async () => {
-    for (const name of ['review/fetch', 'review/mr-fetch', 'review/readback', 'review/agent', 'review/run', 'review/publish']) assert.ok((await read(name)).length <= 1500, name);
+    for (const name of ['review/fetch', 'review/readback', 'review/agent', 'review/agent-work']) assert.ok((await read(name)).length <= 1500, name);
   });
 
-  it('08-R6: readback points an --mr review to references/merge-request.md, which ships beside the review skill', async () => {
-    assert.match(await read('review/readback'), /\(`--mr`\), read `references\/merge-request\.md` beside the review skill's SKILL\.md/);
-    assert.ok((await readFile(path.join(REPO_ROOT, 'skills', 'review', 'references', 'merge-request.md'), 'utf8')).length > 0);
-  });
-
-  it('08-R6: readback reads the four parts in order, copies part 4 verbatim and names references/outcomes.md', async () => {
+  it('08-R6: readback asks for a one-line summary, one line per finding and part 3 in a line or two, copies part 4 verbatim in one fence and names references/outcomes.md', async () => {
     const text = await read('review/readback');
-    assert.match(text, /1\. what was reviewed, 2\. findings, 3\. verification, 4\. omissions, uncertainty and unavailable coverage/);
+    assert.match(text, /One line: what was reviewed/);
+    assert.match(text, /Findings, one line each: `path:line`, risk, one sentence/);
+    assert.match(text, /every `path:line` the finding names exactly as printed/);
+    assert.match(text, /Part 3 \(verification\) in one or two lines/);
+    assert.match(text, /in one fenced code block/);
     assert.match(text, /Part 4 copied verbatim/);
     assert.match(text, /references\/outcomes\.md/);
     assert.doesNotMatch(text, /route next/);
   });
 
-  it('08-R6: the agent step names the subagent, hands it the two payload paths (the diff and the brief) and records its JSON unedited with review record', async () => {
+  it('08-R6: the agent step names the subagent and hands it the work file; the work file names the answer file to Write and the reviewer is never held to the foreground', async () => {
     const text = await read('review/agent');
-    assert.match(text, /`ambicode:reviewer` subagent/);
-    assert.match(text, /Review the change in <diff path>\. Read <brief path> first\. The code is in the checkout\. Answer with the JSON block only\./);
-    assert.match(text, /review record --task ord-7 <<'EOF'/);
+    assert.match(text, /`ambicode:reviewer` subagent on \{work\}/);
+    assert.match(text, /Review the change described in \{work\}\. The code is in the checkout\./);
+    assert.match(text, /When it returns, run the Then command/);
     assert.match(text, /Do not edit, filter/);
-    assert.doesNotMatch(text, /route next|view --review/);
+    assert.doesNotMatch(text, /run_in_background|hook|review record/);
+    const work = await read('review/agent-work');
+    assert.match(work, /Write tool, to the file named `answer:` under `## script:brief`/);
+    assert.doesNotMatch(work, /review record|<<'EOF'/);
+    assert.match(work, /never a position in the brief/);
   });
 
   it('08-B1: the route start output is at most 3,072 bytes and the printed estimate at most 2,048', async () => {
@@ -300,57 +404,16 @@ describe('review route: step texts, ceilings and the ignore warning (08-R6, 08-B
 
 });
 
-describe('review --task under the review route (08-R8)', () => {
-  const review = (t: Fixture, ...extra: string[]) => runReview(t.runtime, parseArgs('review', ['--task', CHECK_TASK, ...extra], REVIEW_OPTIONS));
-
-  it('08-R8: without an honoured run the command refuses review-not-accepted and writes no review; no baseline-missing is raised', async () => {
+describe('review.pin assembly', () => {
+  it('assembles the bundle once: one unmerged-paths probe on the run answer', async () => {
     await withReview(async (t) => {
+      const real = t.fx.runtime.runner;
+      let probes = 0;
+      t.fx.runtime.runner = { run: (request) => (request.argv.includes('--unmerged') && (probes += 1), real.run(request)) };
       await t.start();
-      assert.equal(await code(review(t)), 'review-not-accepted');
-      await t.next({ answers: [{ gate: 'estimate', option: 'run' }] });
-      assert.equal(await code(review(t)), 'review-not-accepted', 'a model-typed run is no consent');
-      assert.equal((await t.kinds('review')).length, 0);
-    });
-  });
-
-  it('08-R8: after an honoured run the review takes the route target with no baseline scoping and its tail brings readback', async () => {
-    await withReview(async (t) => {
-      await t.start();
+      const atEstimate = probes;
       await t.hook('estimate', 'run');
-      const out = await review(t);
-      assert.equal(out.result.target.kind, 'working');
-      assert.doesNotMatch(out.result.omissions.join('\n'), /baseline|pre-existing/);
-      assert.ok(out.result.changedFiles.some((file) => file.newPath === 'src/orders.ts'));
-      assert.match(out.next ?? '', /step review-agent/);
-      assert.equal((await t.kinds('review')).length, 1);
+      assert.equal(probes - atEstimate, 1);
     });
-  });
-
-  it('08-R8: a target flag that differs from the route target refuses conflicting-target, before any review is written', async () => {
-    await withReview(async (t) => {
-      await t.start();
-      await t.hook('estimate', 'run');
-      assert.equal(await code(review(t, '--branch', '--base', 'main')), 'conflicting-target');
-      assert.equal(await code(review(t, '--mr', MR)), 'conflicting-target');
-      assert.equal((await t.kinds('review')).length, 0);
-    });
-    await withReview(async (t) => {
-      await t.start({ target: { branch: true, base: 'main', mr: null } });
-      await t.hook('estimate', 'run');
-      assert.equal(await code(review(t, '--mr', MR)), 'conflicting-target');
-    });
-  });
-
-  it('08-R8: the route target decides what is reviewed: a branch route reviews the branch, not the uncommitted work', async () => {
-    await withReview(async (t) => {
-      await t.fx.repo.run(['git', 'checkout', '-q', '-b', 'feature']);
-      await t.fx.repo.write('src/feature.ts', 'export const feature = 1;\n');
-      await t.fx.repo.commitAll('feature');
-      await t.start({ target: { branch: true, base: 'main', mr: null } });
-      await t.hook('estimate', 'run');
-      const out = await review(t);
-      assert.equal(out.result.target.kind, 'branch');
-      assert.deepEqual(out.result.changedFiles.map((file) => file.newPath), ['src/feature.ts']);
-    }, { dirty: false });
   });
 });

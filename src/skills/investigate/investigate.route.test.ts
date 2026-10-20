@@ -7,11 +7,13 @@ import { commandContext } from '#harness/engine/context';
 import { loadPayload } from '#harness/engine/execute';
 import { skillHandlers } from '#skills/handlers';
 import { saveNote } from '#modules/evidence/notes';
-import { assembleEngine, CONFIG, routeFixture , stopRoute } from '#testing/fixtures/route-fixture';
+import { gapsOf } from '#modules/evidence/report/report';
+import { assembleEngine, CONFIG, routeFixture } from '#testing/fixtures/route-fixture';
 import { NodeProcessRunner } from '#platform/ports/node-process-runner';
 import { REPO_ROOT } from '#testing/paths';
-import { contentHash, hash12 } from '#util/hash';
+import { runHook } from '#hook/events/run-hook';
 import type { StartInput } from '#types/harness';
+import type { HookDeps } from '#types/hook';
 
 const A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const STEPS = ['investigate/fetch', 'investigate/read'];
@@ -26,31 +28,96 @@ async function investigation() {
   const start = (input: Partial<StartInput> = {}) =>
     fx.engine.start({ skill: 'investigate', text: 'how does addToCart work', requirements: [], task: 'cart', cwd: fx.repo.root, session: A, channel: 'hook', scratchpadDir: fx.scratchpad, ...input });
   const next = (input: Partial<Parameters<typeof fx.engine.advance>[0]> = {}) =>
-    fx.engine.advance({ task: 'cart', session: A, cause: 'route-next', scratchpadDir: fx.scratchpad, ...input });
+    fx.engine.advance({ task: 'cart', cause: 'route-next', scratchpadDir: fx.scratchpad, ...input });
   const rows = async (): Promise<string[]> => (await fx.ledger('cart')).filter((entry) => entry.kind === 'step').map((entry) => `${entry['step']}:${entry['status']}`);
   return { fx, start, next, rows };
 }
 
 describe('investigate route (03-I1, 03-I2)', () => {
-  it('D4: a note with a bad citation sends the route back to read once, then lets the corrected note complete it', async () => {
+  it('D4: a note with a bad citation completes the route once, with the citation listed as not verified and no second read', async () => {
     const { fx, start, next } = await investigation();
     try {
       const first = await start();
       const context = commandContext({ runtime: fx.runtime, routes: fx.routes });
-      const save = (body: string) => saveNote({ runtime: fx.runtime, session: A, context }, { task: 'cart', kind: 'investigation', body, from: null, iteration: null, route: first.routeId });
-      await save('## Files\n- src/missing.ts:3\n');
-      const back = await next({ cause: 'note save' });
-      assert.equal(back.position, 'read');
-      assert.match(back.text, /bad citation: src\/missing\.ts:3 missing-file/);
-      await save('## Files\n- src/cart.ts:2\n');
-      assert.equal((await next({ cause: 'note save' })).position, 'complete');
+      await saveNote({ runtime: fx.runtime, session: A, context }, { task: 'cart', kind: 'investigation', body: '## Files\n- src/missing.ts:3\n', from: null, route: first.routeId });
+      const done = await next({ cause: 'note save' });
+      assert.equal(done.position, 'complete');
+      assert.match(done.text, /\nNot verified\b[\s\S]*check-citations: 1 bad citations: src\/missing\.ts:3 missing-file/, 'a count alone left the model unable to name the gap');
+      const ledger = await fx.ledger('cart');
+      const checks = ledger.filter((entry) => entry.kind === 'step' && entry['step'] === 'check-citations');
+      assert.deepEqual(checks.map((entry) => entry['status']), ['failed', 'completed']);
+      assert.equal(ledger.filter((entry) => entry.kind === 'revise' || entry.kind === 'limit').length, 0);
+      assert.equal(ledger.filter((entry) => entry.kind === 'step' && entry['step'] === 'read' && entry['status'] === 'delivered').length, 1);
+      const exit = (await fx.kinds('cart', 'exit')).at(-1)!;
+      assert.deepEqual([exit['reason'], exit['complete'], exit['unverified']], ['done', true, 1]);
+      assert.match(gapsOf(ledger).join('\n'), /check-citations: 1 bad citations: src\/missing\.ts:3 missing-file/);
     } finally {
       await fx.dispose();
     }
   });
 
-  it('D4: read.md tells the model to save the note before answering, and no Stop hook saves it', async () => {
-    assert.match(await readFile(path.join(REPO_ROOT, 'routes', 'investigate', 'read.md'), 'utf8'), /\{cli\} note save --task \{task\} --kind investigation/);
+  it('read.md tells the model to answer once and run no command: the Stop hook saves the final message', async () => {
+    const text = await readFile(path.join(REPO_ROOT, 'routes', 'investigate', 'read.md'), 'utf8');
+    assert.doesNotMatch(text, /note save/);
+    assert.match(text, /final message/);
+  });
+
+  const stopAt = async (t: Awaited<ReturnType<typeof investigation>>, message: string, extra: Record<string, unknown> = {}) => {
+    const deps: HookDeps = { load: async () => ({ engine: t.fx.engine, routes: t.fx.routes }) };
+    return (await runHook(t.fx.runtime, JSON.stringify({ hook_event_name: 'Stop', session_id: A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad, last_assistant_message: message, ...extra }), deps)) as { decision?: string; reason?: string };
+  };
+  const shape = async (t: Awaited<ReturnType<typeof investigation>>) => ({
+    notes: (await t.fx.kinds('cart', 'note')).map((entry) => entry['note']),
+    checks: (await t.fx.kinds('cart', 'worker')).map((entry) => `${entry['worker']}:${(entry['summary'] as { failed: boolean }).failed}`),
+    exit: (await t.fx.kinds('cart', 'exit')).at(-1)?.['reason'],
+  });
+
+  it('Stop at read saves the final message as the investigation note, checks its citations and ends the route done', async () => {
+    const t = await investigation();
+    try {
+      await t.start();
+      const answer = '## Files\n- src/cart.ts:2 appends the item\n';
+      assert.deepEqual(await stopAt(t, answer), {});
+      assert.deepEqual(await shape(t), { notes: ['investigation'], checks: ['check-citations:false'], exit: 'done' });
+      const note = (await t.fx.kinds('cart', 'note'))[0]!;
+      assert.equal(await readFile(path.join(t.fx.repo.root, String(note['path'])), 'utf8'), answer);
+    } finally {
+      await t.fx.dispose();
+    }
+  });
+
+  it('Stop with a bad citation ends the route done with the failed check on record; no corrected answer is asked for', async () => {
+    const t = await investigation();
+    try {
+      await t.start();
+      const answer = '## Files\n- src/missing.ts:3\n';
+      assert.deepEqual(await stopAt(t, answer), {});
+      assert.deepEqual((await shape(t)).checks, ['check-citations:true']);
+      assert.equal((await shape(t)).exit, 'done');
+      assert.deepEqual((await shape(t)).notes, ['investigation']);
+      assert.match(gapsOf(await t.fx.ledger('cart')).join('\n'), /check-citations: 1 bad citations/);
+    } finally {
+      await t.fx.dispose();
+    }
+  });
+
+  it('Stop saves nothing for a subagent, a route not at read, or a manual note save already made', async () => {
+    const t = await investigation();
+    try {
+      await t.start({ text: 'zzqqxx wwvvuu' });
+      assert.deepEqual(await stopAt(t, '- src/cart.ts:2'), {}, 'the scope gate is the position');
+      assert.deepEqual((await shape(t)).notes, []);
+      await t.next({ answers: [{ gate: 'scope', option: 'addToCart' }] });
+      assert.deepEqual(await stopAt(t, '- src/cart.ts:2', { agent_id: 'sub' }), {});
+      assert.deepEqual((await shape(t)).notes, []);
+      const context = commandContext({ runtime: t.fx.runtime, routes: t.fx.routes });
+      await saveNote({ runtime: t.fx.runtime, session: A, context }, { task: 'cart', kind: 'investigation', body: '- src/cart.ts:2\n', from: null, route: (await t.fx.kinds('cart', 'route')).at(-1)!.id });
+      await t.next({ cause: 'note save' });
+      assert.deepEqual(await stopAt(t, 'the same answer again'), {});
+      assert.deepEqual((await shape(t)).notes, ['investigation'], 'a manual note save still works and the final message adds no second note');
+    } finally {
+      await t.fx.dispose();
+    }
   });
 
   it('03-I1: with no requirement the start runs ground synchronously and delivers read with the map and stage text', async () => {
@@ -60,13 +127,14 @@ describe('investigate route (03-I1, 03-I2)', () => {
       assert.equal(first.position, 'read');
       assert.deepEqual(await rows(), ['fetch:skipped', 'ground:completed', 'scope:skipped', 'read:delivered']);
       assert.match(first.text, /Now: Read the code the question is about\./);
-      assert.match(first.text, /Then: .*note save --task cart --kind investigation/);
-      assert.match(first.text, /Save the answer before giving it: `.*note save --task cart --kind investigation`/);
+      assert.match(first.text, /Then: write your final message; it is saved as the note/);
+      assert.doesNotMatch(first.text, /note save/);
+      assert.match(first.text, /never a bare file name/);
       assert.match(first.text, /## map\n/);
       assert.match(first.text, /src\/cart\.ts/);
       assert.ok(first.bytes <= 8_192, `03-X1: ground-and-read message is ${first.bytes} bytes`);
       const dir = path.join(fx.repo.root, '.ambicode', 'tasks', 'cart');
-      for (const [key, limit] of [['map', 6_144], ['policy:before-work', 8_192]] as const) {
+      for (const [key, limit] of [['map', 6_144]] as const) {
         const payload = await loadPayload(fx.runtime.fs, { steps: path.join(dir, 'steps') } as never, (await fx.kinds('cart', 'route'))[0]!.id, key);
         assert.ok(Buffer.byteLength(payload ?? '') <= limit, `03-X1: ${key} payload`);
       }
@@ -98,9 +166,8 @@ describe('investigate route (03-I1, 03-I2)', () => {
       assert.equal(first.text.split('Read the code the question is about.').length - 1, 1, 'the Now: line is not repeated in the body');
       const dir = path.join(fx.repo.root, '.ambicode', 'tasks', 'cart');
       const chain = (await fx.kinds('cart', 'route'))[0]!.id;
-      for (const key of ['envelope', 'policy:before-work']) {
-        assert.equal(await loadPayload(fx.runtime.fs, { steps: path.join(dir, 'steps') } as never, chain, key), '', `${key}: an empty payload is saved, so no earlier one is delivered`);
-      }
+      assert.equal(await loadPayload(fx.runtime.fs, { steps: path.join(dir, 'steps') } as never, chain, 'envelope'), null, 'envelope: an empty payload leaves no file');
+      assert.deepEqual(await fx.kinds('cart', 'policy'), [], 'investigate stages no policy');
       assert.equal((await fx.kinds('cart', 'envelope')).length, 1, 'the envelope is still recorded');
     } finally {
       await fx.dispose();
@@ -155,7 +222,7 @@ describe('investigate route (03-I1, 03-I2)', () => {
       assert.match(again.text, /Not done yet: note\{investigation\} is not on record/);
       assert.ok((await rows()).includes('read:repeated'));
       const context = commandContext({ runtime: fx.runtime, routes: fx.routes });
-      await saveNote({ runtime: fx.runtime, session: A, context }, { task: 'cart', kind: 'investigation', body: '## Files\n- src/cart.ts:2 appends\n', from: null, iteration: null, route: first.routeId });
+      await saveNote({ runtime: fx.runtime, session: A, context }, { task: 'cart', kind: 'investigation', body: '## Files\n- src/cart.ts:2 appends\n', from: null, route: first.routeId });
       const done = await next({ cause: 'note save' });
       assert.equal(done.position, 'complete');
       assert.match(done.text, /The route is complete/);
@@ -167,16 +234,13 @@ describe('investigate route (03-I1, 03-I2)', () => {
   });
 });
 
-const B = 'bbbbbbbb-2222-4222-8222-222222222222';
-
 describe('reopen: typing the skill again continues a finished route', () => {
   type Fixture = Awaited<ReturnType<typeof investigation>>;
   const finish = async (t: Fixture, first: { task: string; routeId: string }, session = A) => {
     const context = commandContext({ runtime: t.fx.runtime, routes: t.fx.routes });
-    await saveNote({ runtime: t.fx.runtime, session, context }, { task: first.task, kind: 'investigation', body: '## Files\n- src/cart.ts:2 appends\n', from: null, iteration: null, route: first.routeId });
-    return t.fx.engine.advance({ task: first.task, session, cause: 'note save', scratchpadDir: t.fx.scratchpad });
+    await saveNote({ runtime: t.fx.runtime, session, context }, { task: first.task, kind: 'investigation', body: '## Files\n- src/cart.ts:2 appends\n', from: null, route: first.routeId });
+    return t.fx.engine.advance({ task: first.task, cause: 'note save', scratchpadDir: t.fx.scratchpad });
   };
-  const maps = async (t: Fixture) => (await t.fx.kinds('cart', 'map')).length;
   const bare = (t: Fixture, input: Partial<StartInput> = {}) =>
     t.fx.engine.start({ skill: 'investigate', text: 'how does addToCart work', requirements: [], cwd: t.fx.repo.root, session: A, channel: 'hook', scratchpadDir: t.fx.scratchpad, ...input });
 
@@ -212,37 +276,6 @@ describe('reopen: typing the skill again continues a finished route', () => {
       assert.equal(again.task, 'other');
       assert.equal((await t.fx.kinds('other', 'route')).length, 2);
       assert.equal((await t.fx.kinds('cart', 'route')).length, 1);
-    } finally {
-      await t.fx.dispose();
-    }
-  });
-
-  it('--fresh starts a new route', async () => {
-    const t = await investigation();
-    try {
-      await finish(t, await t.start());
-      await t.start({ fresh: true });
-      assert.equal((await t.fx.kinds('cart', 'route')).at(-1)?.['resumes'], undefined);
-    } finally {
-      await t.fx.dispose();
-    }
-  });
-});
-
-describe('--fresh supersedes only its own session\'s routes', () => {
-  const setup = async () => {
-    const t = await investigation();
-    const mine = await t.start({ text: 'first question' });
-    const theirs = await t.start({ session: B, harnessSession: B, text: 'second question entirely' });
-    await t.start({ text: 'third question', fresh: true });
-    const exits = (await t.fx.kinds('cart', 'exit')).map((entry) => `${entry['route']}:${entry['reason']}`);
-    return { t, mine, theirs, exits };
-  };
-
-  it('another live session\'s route stays live', async () => {
-    const { t, mine, exits } = await setup();
-    try {
-      assert.deepEqual(exits, [`${mine.routeId}:superseded`]);
     } finally {
       await t.fx.dispose();
     }
@@ -286,9 +319,9 @@ describe('investigate route: a synthetic walk on ts-feature-boundary (03-I1, 03-
         texts.push(message.text);
         if (message.position === 'read') {
           const context = commandContext({ runtime: assembled.runtime, routes: assembled.routes });
-          await saveNote({ runtime: assembled.runtime, session: A, context }, { task: 'invoices', kind: 'investigation', body: '## Confirmed facts\n- none\n', from: null, iteration: null, route: message.routeId });
+          await saveNote({ runtime: assembled.runtime, session: A, context }, { task: 'invoices', kind: 'investigation', body: '## Confirmed facts\n- none\n', from: null, route: message.routeId });
         }
-        message = await engine.advance({ task: 'invoices', session: A, cause: message.position === 'read' ? 'note save' : 'route-next', scratchpadDir });
+        message = await engine.advance({ task: 'invoices', cause: message.position === 'read' ? 'note save' : 'route-next', scratchpadDir });
       }
       positions.push(message.position);
       return { positions, modelSteps: positions.filter((position) => ['fetch', 'read'].includes(position)).length, texts };
@@ -313,30 +346,13 @@ describe('investigate route: a synthetic walk on ts-feature-boundary (03-I1, 03-
 });
 
 describe('investigate route: tasks and chains on one repository', () => {
-  it('03-S7: starting a second task keeps the new route pointer, after an open older route and after an ended one', async () => {
+  it('starting a route on a second task ends the session\'s open route on the first', async () => {
     const { fx, start } = await investigation();
     try {
       await start({ task: 'first' });
       await start({ task: 'second' });
-      assert.equal((await fx.pointer.read(A, fx.scratchpad))?.task, 'second');
-      await stopRoute(fx, 'second', A, 'blocked');
-      await start({ task: 'third' });
-      assert.equal((await fx.pointer.read(A, fx.scratchpad))?.task, 'third');
-    } finally {
-      await fx.dispose();
-    }
-  });
-
-  it('03-F1: a second investigation on the same task does not change what the first one is shown', async () => {
-    const { fx, start } = await investigation();
-    const B = 'bbbbbbbb-2222-4222-8222-222222222222';
-    try {
-      await start();
-      const before = await fx.engine.deliver('cart', A, fx.scratchpad);
-      const other = await start({ text: 'how does checkout work', session: B });
-      assert.notEqual(other.text, before?.text);
-      assert.equal((await fx.engine.deliver('cart', A, fx.scratchpad))?.text, before?.text);
-      assert.equal((await fx.engine.deliver('cart', B, fx.scratchpad))?.text, other.text);
+      assert.deepEqual((await fx.kinds('first', 'exit')).map((entry) => entry['reason']), ['interrupted']);
+      assert.deepEqual(await fx.kinds('second', 'exit'), []);
     } finally {
       await fx.dispose();
     }

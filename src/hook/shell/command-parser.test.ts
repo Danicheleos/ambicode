@@ -33,6 +33,15 @@ describe('parseCommand splits segments', () => {
   });
 });
 
+describe('parseCommand records the subshell depth of each segment', () => {
+  it('counts ( … ) around a segment and drops back after the closing parenthesis', () => {
+    const depths = (command: string) => parseCommand(command).map((segment) => segment.depth);
+    assert.deepEqual(depths('(cd a && ls); echo x'), [1, 1, 0]);
+    assert.deepEqual(depths('a; ((b; c); d); e'), [0, 2, 2, 1, 0]);
+    assert.deepEqual(depths('echo $(cd a); f'), [0, 0]);
+  });
+});
+
 describe('parseCommand marks words only the shell resolves', () => {
   it('flags $VAR, ${…}, $(…), backticks and <(…), in or out of double quotes, keeping the text', () => {
     const [segment] = parseCommand('echo $A "${B:-x}" "$(id -u)" `id` <(ls) \'$C\' plain');
@@ -77,6 +86,7 @@ describe('parseCommand reports write targets', () => {
     assert.deepEqual(targets('echo hi | tee -a a b'), [['a', false], ['b', false]]);
     assert.deepEqual(targets("sed -i 's/a/b/' f g"), [['f', false], ['g', false]]);
     assert.deepEqual(targets("sed --in-place=.bak -e 's/a/b/' f"), [['f', false]]);
+    assert.deepEqual(targets("sed -i '' 's#a#b#g' f"), [['f', false]]);
     assert.deepEqual(targets("sed -n 's/a/b/p' f"), []);
     assert.deepEqual(targets('cp -r a b c'), [['c', false]]);
     assert.deepEqual(targets('cp -r a b c'), [['c', false]]);
@@ -98,5 +108,15 @@ describe('parseCommand gives up on an unterminated quote', () => {
     assert.equal(segments[0]!.unparsed, undefined);
     assert.equal(segments[1]!.unparsed, true);
     assert.equal(segments[1]!.raw, 'echo "oops; git push');
+  });
+});
+
+describe('parseCommand marks the segments a pipe feeds', () => {
+  const piped = (command: string) => parseCommand(command).map((segment) => segment.piped);
+  it('a | pipes; a newline ends the pipeline unless it follows a bare |', () => {
+    assert.deepEqual(piped('a | b'), [false, true]);
+    assert.deepEqual(piped('a | b\nc'), [false, true, false]);
+    assert.deepEqual(piped('a |\nb'), [false, true]);
+    assert.deepEqual(piped('a || b'), [false, false]);
   });
 });

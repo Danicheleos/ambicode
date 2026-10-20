@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Engine, RouteRegistry, ActiveRoutePointer } from './harness.ts';
+import type { Engine, RouteRegistry } from './harness.ts';
 
 /**
  * `looseObject`: the real payload has many fields this hook never reads. A malformed
@@ -36,8 +36,8 @@ export type HookInput = z.infer<typeof HookInput>;
  * Narrower than the subscribable events: Claude Code rejects `additionalContext` on any
  * other event with a user-visible validation failure (e.g. `PostCompact`). Checked on 2.1.278.
  */
-export const ADDITIONAL_CONTEXT_EVENTS = ['PostToolUse', 'SessionStart', 'UserPromptSubmit'] as const;
-export type AdditionalContextEvent = (typeof ADDITIONAL_CONTEXT_EVENTS)[number];
+const ADDITIONAL_CONTEXT_EVENTS = ['PostToolUse', 'SessionStart', 'UserPromptSubmit'] as const;
+type AdditionalContextEvent = (typeof ADDITIONAL_CONTEXT_EVENTS)[number];
 
 export interface AdditionalContextHookOutput<Event extends AdditionalContextEvent = AdditionalContextEvent> {
   hookSpecificOutput: {
@@ -57,16 +57,12 @@ export interface StopHookOutput {
 /** AskUserQuestion's `tool_response` as observed: `answers` maps each question text to the chosen label or free text; `questions` and `annotations` are ignored. */
 export const AskUserQuestionResponse = z.looseObject({ answers: z.record(z.string(), z.string()).optional() });
 
-/** The events `hooks/hooks.json` registers (seven events, fourteen handler entries); a test computes both from the manifest. */
-export const REGISTERED_HOOK_EVENTS = ['PostToolUse', 'PreToolUse', 'SessionStart', 'UserPromptSubmit', 'Stop', 'PostCompact', 'SessionEnd'] as const;
-export const REGISTERED_HOOK_ENTRIES = 14;
+export interface RouteHookDeps { engine: Engine; routes: RouteRegistry }
 
-export interface RouteHookDeps { engine: Engine; routes: RouteRegistry; pointer: ActiveRoutePointer }
-
-/** The pointer is cheap to open; the route registry and the engine are built only by an event that needs them. */
+/** The route registry and the engine are built only by an event that needs them. */
 export interface HookDeps {
-  pointer: ActiveRoutePointer;
-  load(): Promise<RouteHookDeps>;
+  /** The engine is built on the session's repository root, or on the process cwd when the session has none. */
+  load(repositoryRoot: string | null): Promise<RouteHookDeps>;
 }
 
 export const MAX_HOOK_INPUT_BYTES = 1_048_576;

@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { SPECS, USAGE } from './main.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { createRuntime } from '#composition/root';
+import { FIXTURE_CONFIG, initConfig } from '#testing/fixtures/init-config';
+import { TempRepo } from '#testing/fixtures/temp-repo';
+import { parseArgs } from '#util/args';
+import { contextTreeCommand } from './commands/context/context.ts';
+import { COMMANDS, USAGE } from './commands/registry.ts';
+import type { OptionSpec } from './types/cli.ts';
+import { STEP_PRINTING } from '../hook/guard/rules/output.ts';
+
+const SPECS: Record<string, OptionSpec | undefined> = Object.fromEntries([...COMMANDS].map(([name, entry]) => [name, entry.options]));
 
 const TABLE: Record<string, readonly string[]> = {
-  'route start': ['task', 'headless', 'project', 'answer', 'fresh'],
-  'route next': ['task', 'answer', 'revise', 'project'],
+  'route start': ['task', 'headless', 'project', 'answer'],
+  'route next': ['task', 'answer', 'project'],
   'route stop': ['task', 'reason', 'detail'],
   map: ['task', 'project', 'mode', 'term', 'symbol'],
   refs: ['project', 'declarations'],
@@ -12,21 +22,21 @@ const TABLE: Record<string, readonly string[]> = {
   'policy check': ['project', 'drafts'],
   'rules apply': ['project'],
   check: ['task', 'phase', 'name', 'project', 'file', 'approve', 'decline'],
-  format: ['task'],
-  review: ['task', 'estimate'],
-  'review record': ['task', 'review'],
-  'note save': ['task', 'kind', 'from', 'iteration'],
-  'note promote': ['task'],
+  review: ['estimate'],
+  'note save': ['task', 'kind'],
   report: ['task'],
-  'config validate': [],
+  'config validate': ['task'],
+  'init record': ['task', 'what', 'outcome'],
+  'config packs': ['list', 'task'],
   'context list': [],
-  'context write': [],
+  'context write': ['task'],
+  'context tree': ['root', 'level', 'index'],
   version: [],
 };
 
 const GAPS: Record<string, string> = {};
 
-const SUBCOMMANDS = ['route', 'requirements', 'rules', 'note', 'policy', 'context', 'config'];
+const SUBCOMMANDS = ['init', 'route', 'requirements', 'rules', 'note', 'policy', 'context', 'config'];
 
 const declared = (command: string): string[] => {
   const spec = SPECS[command];
@@ -46,8 +56,8 @@ describe('CLI surface (08-I1)', () => {
     });
   }
 
-  it('08-I1: the named commands exist: config validate, note promote', () => {
-    for (const command of ['config validate', 'note promote']) {
+  it('08-I1: the named commands exist: config validate', () => {
+    for (const command of ['config validate']) {
       assert.ok(SPECS[command] !== undefined, command);
       assert.ok(line(command) !== undefined, command);
     }
@@ -72,6 +82,7 @@ describe('CLI surface (08-I1)', () => {
     assert.ok(SPECS['check']?.repeated?.includes('file'));
     assert.ok(SPECS['check']?.values?.includes('phase'));
     assert.ok(SPECS['review']?.flags?.includes('estimate'));
+    assert.ok(!declared('review').includes('task'), 'a route pins its own review; the command takes no task');
   });
 
   it('08-I1: the route and requirements --answer, --requirement options repeat as the table says', () => {
@@ -92,5 +103,68 @@ describe('CLI surface (08-I1)', () => {
     assert.deepEqual(extra, []);
     const unlisted = Object.keys(SPECS).filter((command) => !known.has(command));
     assert.deepEqual(unlisted, []);
+  });
+});
+
+describe('the guard knows which commands print a route step', () => {
+  const dir = new URL('./commands/', import.meta.url);
+  const sources = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+  const text = sources.map((name) => readFileSync(new URL(name, dir), 'utf8')).join('\n');
+
+  it('lists every command that runs a command tail, plus route start and next', () => {
+    const causes = [...text.matchAll(/cause: '([^']+)'/g)].map((match) => match[1]!).filter((cause) => cause !== 'route-next');
+    assert.ok(causes.length >= 5, `found ${causes.length} command tails`);
+    assert.deepEqual([...STEP_PRINTING].sort(), [...new Set([...causes, 'route start', 'route next'])].sort());
+  });
+  it('names only registered commands', () => {
+    for (const name of STEP_PRINTING) assert.ok(name.replace(' --drafts', '') in SPECS, name);
+  });
+});
+
+describe('context tree', () => {
+  it('walks a deep source folder from git, skips tests, and names the mirrored note and submodules of each module', async () => {
+    const repo = await TempRepo.create();
+    try {
+      for (const name of ['a', 'b', 'c']) await repo.write(`src/app/features/${name}.ts`, `export function make${name}() {}\n`);
+      for (const name of ['d', 'e', 'f']) await repo.write(`src/app/features/dashboard/widgets/${name}.ts`, `export class Widget${name} {}\n`);
+      await repo.write('src/app/features/a.test.ts', 'export function onlyInTest() {}\n');
+      await repo.write('docs/guide.md', '# guide\n');
+      await repo.commitAll('base');
+      const runtime = await createRuntime({ cwd: repo.root });
+      await initConfig(runtime, FIXTURE_CONFIG);
+      const run = (...argv: string[]) => contextTreeCommand.run(runtime, parseArgs('context tree', argv, contextTreeCommand.options));
+      const out = await run('--root', 'src');
+      assert.match(out.text, /^source files 6, modules 2 /);
+      assert.match(out.text, /modules\/src\/app\/features\/overview\.md {2}dir src\/app\/features {2}depth 3 {2}files 6 {2}submodules: modules\/src\/app\/features\/dashboard\/widgets\.md/);
+      assert.match(out.text, /modules\/src\/app\/features\/dashboard\/widgets\.md {2}dir src\/app\/features\/dashboard\/widgets {2}depth 5 {2}files 3\n?$/);
+      assert.doesNotMatch(out.text, /onlyInTest|docs\/guide/);
+      assert.deepEqual((out.data as { modules: { parent: string | null }[] }).modules.map((module) => module.parent), [null, 'src/app/features']);
+      assert.match((await run('--root', 'docs')).text, /^source files 0, modules 0 /);
+      const level2 = await run('--root', 'src', '--level', '2');
+      assert.equal(level2.text, 'level 2: 1 folders, 3 base names\n  - [src/app/features/dashboard/widgets](modules/src/app/features/dashboard/widgets.md)\n    - d: Widgetd\n    - e: Widgete\n    - f: Widgetf');
+      assert.match((await run('--root', 'src', '--level', '1')).text, /^level 1: 1 folders, 3 base names\n- \[src\/app\/features\]\(modules\/src\/app\/features\/overview\.md\)\n {2}- a: makea/);
+      await assert.rejects(() => run('--level', '0'), /positive integer/);
+    } finally {
+      await repo.dispose();
+    }
+  });
+});
+
+describe('error texts do not hand the user a flag to type', () => {
+  const root = new URL('../', import.meta.url);
+  const sources = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts') && !name.startsWith('testing'));
+  // --task is the model's own slug, never a choice put to the user.
+  const MODEL_HELD = new Set(['task']);
+
+  it('a text that says to pass a flag asks the user with AskUserQuestion, unless the flag is model-held', () => {
+    const offenders: string[] = [];
+    for (const name of sources) {
+      readFileSync(new URL(name, root), 'utf8').split('\n').forEach((text, index) => {
+        for (const match of text.matchAll(/\b[Pp]ass `?--([a-z-]+)/g)) {
+          if (!MODEL_HELD.has(match[1]!) && !/AskUserQuestion/.test(text)) offenders.push(`${name}:${index + 1} ${text.trim()}`);
+        }
+      });
+    }
+    assert.deepEqual(offenders, []);
   });
 });

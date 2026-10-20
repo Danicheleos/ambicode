@@ -3,14 +3,15 @@ export interface Clock {
   elapsed(): number;
 }
 
-export interface FileStats {
+interface FileStats {
   readonly size: number;
+  readonly mtimeMs: number;
   isFile(): boolean;
   isDirectory(): boolean;
   isSymbolicLink(): boolean;
 }
 
-export interface DirectoryEntry {
+interface DirectoryEntry {
   readonly name: string;
   isFile(): boolean;
   isDirectory(): boolean;
@@ -44,8 +45,8 @@ export interface FileSystem {
 
 export interface IdSource {
   reviewId(): string;
-  /** Names the holder of a route; recorded in the ledger, never a grant of consent. */
-  ownerId(): string;
+  /** The session id of a route started outside Claude Code, where no `CLAUDE_CODE_SESSION_ID` is set. */
+  sessionId(): string;
   /** URL-safe capability with at least 128 bits of entropy. */
   capability(): string;
   csrfToken(): string;

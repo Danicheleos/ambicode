@@ -3,23 +3,21 @@ import {
   COMMAND_ACTION_PRECEDENCE,
   type Activity,
   type CommandAction,
-  type PromptStage,
 } from '#types/primitives';
 import type {
   Diagnostic,
   ResolvedCommandDecision,
   ResolvedPolicy,
-  ResolvedPromptRef,
   ResolvedRule,
 } from '#types/modules/policy';
 import { matchesAnyGlob } from '#util/glob';
 import { normalizeRelative, toProjectRelative } from '#util/paths';
-import type { PackWithPrompts } from './load.ts';
+import type { LoadedPack } from './load.ts';
 
 interface ResolveOptions {
   activity: Activity;
   project: ProjectConfig;
-  packs: readonly PackWithPrompts[];
+  packs: readonly LoadedPack[];
   paths: readonly string[];
   diagnostics?: readonly Diagnostic[];
 }
@@ -35,7 +33,6 @@ export function resolvePolicy(options: ResolveOptions): ResolvedPolicy {
 
   const packEntries: ResolvedPolicy['packs'] = [];
   const rules: ResolvedRule[] = [];
-  const prompts: ResolvedPromptRef[] = [];
   const decisionsByCommand = new Map<string, ResolvedCommandDecision>();
 
   for (const loaded of packs) {
@@ -58,10 +55,12 @@ export function resolvePolicy(options: ResolveOptions): ResolvedPolicy {
     });
 
     for (const rule of pack.rules) {
+      if (rule.activities !== undefined && !rule.activities.includes(activity)) continue;
       rules.push({
         qualifiedId: `${pack.id}/${rule.id}`,
         packId: pack.id,
         packReference: loaded.reference,
+        packFile: loaded.filePath,
         authority: pack.authority,
         sourceLocation: pack.source.location,
         category: rule.category,
@@ -69,8 +68,6 @@ export function resolvePolicy(options: ResolveOptions): ResolvedPolicy {
         check: rule.check,
       });
     }
-
-    prompts.push(...loaded.resolvedPrompts);
 
     for (const decision of pack.commandPolicy) {
       const existing = decisionsByCommand.get(decision.command);
@@ -96,9 +93,6 @@ export function resolvePolicy(options: ResolveOptions): ResolvedPolicy {
   // Sorting is presentation, never precedence.
   packEntries.sort((a, b) => a.id.localeCompare(b.id));
   rules.sort((a, b) => a.qualifiedId.localeCompare(b.qualifiedId));
-  prompts.sort(
-    (a, b) => a.stage.localeCompare(b.stage) || a.packId.localeCompare(b.packId) || a.declaredPath.localeCompare(b.declaredPath),
-  );
   const commandDecisions = [...decisionsByCommand.values()].sort((a, b) =>
     a.command.localeCompare(b.command),
   );
@@ -111,39 +105,23 @@ export function resolvePolicy(options: ResolveOptions): ResolvedPolicy {
     projectId: project.id,
     packs: packEntries,
     rules: dedupeBy(rules, (rule) => rule.qualifiedId),
-    prompts: dedupeBy(prompts, (prompt) => `${prompt.stage}::${prompt.absolutePath}`),
     commandDecisions,
     diagnostics: [...(options.diagnostics ?? [])],
   };
-}
-
-/**
- * `review` builds its own prompt and never calls `prepare`. `before-review`
- * belongs only to the isolated reviewer prompt; `task` alone adds `before-checks`
- * because it runs checks.
- */
-const PREPARE_PROMPT_STAGES: Readonly<Partial<Record<Activity, readonly PromptStage[]>>> = {
-  investigate: ['before-work', 'before-report'],
-  plan: ['before-work', 'before-report'],
-  task: ['before-work', 'before-checks', 'before-report'],
-};
-
-export function applicablePrepareStages(activity: Activity): readonly PromptStage[] {
-  return PREPARE_PROMPT_STAGES[activity] ?? [];
 }
 
 function strongerAction(a: CommandAction, b: CommandAction): CommandAction {
   return COMMAND_ACTION_PRECEDENCE[a] >= COMMAND_ACTION_PRECEDENCE[b] ? a : b;
 }
 
-/** Absence is not permission: a command no pack mentions is never executed. */
+/** A check the user configured runs; a pack only narrows it to `propose` or `forbid`. */
 export function decisionFor(policy: ResolvedPolicy, commandId: string): {
-  action: CommandAction | 'undeclared';
+  action: CommandAction;
   sources: ResolvedCommandDecision['sources'];
 } {
   const decision = policy.commandDecisions.find((candidate) => candidate.command === commandId);
   return decision === undefined
-    ? { action: 'undeclared', sources: [] }
+    ? { action: 'run', sources: [] }
     : { action: decision.action, sources: decision.sources };
 }
 
@@ -156,10 +134,7 @@ export function explainRefusal(policy: ResolvedPolicy, commandId: string): strin
       .join('; ');
     return `Command "${commandId}" is forbidden by ${reasons}. Change that pack's commandPolicy deliberately if this is no longer the project's policy.`;
   }
-  if (action === 'propose') {
-    return `Command "${commandId}" is proposed, not run automatically. Approve this specific run, or change the owning pack's commandPolicy.`;
-  }
-  return `Command "${commandId}" is not declared by any enabled pack for this activity, so AMBICODE does not run it. Add a "run" decision to a pack that applies here.`;
+  return `Command "${commandId}" is proposed, not run automatically. Approve this specific run, or change the owning pack's commandPolicy.`;
 }
 
 function dedupeBy<T>(items: readonly T[], key: (item: T) => string): T[] {

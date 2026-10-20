@@ -1,12 +1,6 @@
 # Independent review
-Invoke the `ambicode:reviewer` subagent with the Agent tool. Its prompt, with the two paths from the payload below:
-`Review the change in <diff path>. Read <brief path> first. The code is in the checkout. Answer with the JSON block only.`
-Then paste the subagent's JSON block, unchanged, into:
-```
-{cli} review record --task {task} <<'EOF'
-<the subagent's answer>
-EOF
-```
-- Do not edit, filter, reorder or summarize its findings, and do not add findings of your own.
-- If the subagent returns no JSON block, paste what it returned: the command records that as a failed review, which is not a clean one.
+Launch the `ambicode:reviewer` subagent on {work}: `Review the change described in {work}. The code is in the checkout.`
+When it returns, run the Then command.
+- Do not edit, filter, reorder or summarize its findings, and do not add findings of your own. It writes its answer to a file and the route records it.
+- If it wrote no answer, the review is recorded as failed, which is not a clean one.
 - Do not read the code yourself to second-guess it.

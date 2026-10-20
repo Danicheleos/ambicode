@@ -23,7 +23,7 @@ From the AMBICODE checkout:
 ```text
 npm ci
 npm run package:candidate
-node tools/install-local.mjs install dist/ambicode-0.3.1
+node tools/install-local.mjs install dist/ambicode-0.6.0
 ```
 
 The default configuration directory is the same one ordinary Claude Code
@@ -61,14 +61,21 @@ In the target repository, start or restart Claude Code and run:
 2. The `ambicode:scout` agent maps the repository in the background and writes
    the learning context (overview, navigation, conventions, one file per
    module) through `ambicode context write`, within `context.maxTotalTokens`
-   and `context.maxFileTokens`.
+   `context.maxFileTokens` and, for `index.md`, `context.maxIndexTokens`.
 3. Meanwhile the skill reads the manifests to fill in each project's
-   ecosystem, commands and checks, then picks the `policies/*.yaml` packs
-   whose `appliesTo` matches into `packs` and merges the free-text `rules` (the
-   scout's conventions, and unless `--auto` a web search and one confirmation
-   question; at most 10 per project).
-4. It writes `.ambicode/config.yaml` once and runs
-   `ambicode config validate`; errors get one corrective write.
+   ecosystem, commands and checks.
+4. It writes `.ambicode/config.yaml` once, naming each project's built-in packs
+   (chosen from `ambicode config packs --list`). `ambicode config packs` then copies
+   the named built-ins to
+   `.ambicode/policies/<folder>/<id>.yaml` (with `replaces: builtin/<id>`, listed in
+   `policyFiles`) so you can read and edit them.
+   An existing copy is never overwritten. `.ambicode/` is gitignored, so the
+   copies are per-user unless the team un-ignores `.ambicode/policies/`. `ambicode config
+   validate` follows; errors get one corrective write.
+5. Candidate rules (the scout's conventions, and unless `--auto` a web search and
+   the user's own) are drafted into `.ambicode/policies/drafts/` and handed to
+   the `/ambicode:rules` route, where the user applies them. Init writes no rule
+   into the config.
 
 Run it again to refresh: the scaffold leaves an existing config untouched, and
 the skill asks whether to refresh or abort (`--auto` refreshes). Edit
@@ -84,7 +91,7 @@ on the generated `bin/ambicode` shell script:
 ```powershell
 npm ci
 npm run package:candidate
-node .\tools\install-local.mjs install .\dist\ambicode-0.3.1
+node .\tools\install-local.mjs install .\dist\ambicode-0.6.0
 claude plugin list
 claude plugin details ambicode@ambicode-team
 node .\tools\install-local.mjs inspect
@@ -102,13 +109,13 @@ The default is `--scope user`. For a project-specific installation, identify
 the target explicitly:
 
 ```text
-node tools/install-local.mjs install dist/ambicode-0.3.1 --scope project --project-dir /absolute/path/to/product
+node tools/install-local.mjs install dist/ambicode-0.6.0 --scope project --project-dir /absolute/path/to/product
 ```
 
 PowerShell example:
 
 ```powershell
-node .\tools\install-local.mjs install .\dist\ambicode-0.3.1 --scope project --project-dir C:\work\product
+node .\tools\install-local.mjs install .\dist\ambicode-0.6.0 --scope project --project-dir C:\work\product
 ```
 
 `local` scope uses the same explicit `--project-dir` requirement. Claude Code
@@ -121,7 +128,7 @@ Use `--config-dir` only when you deliberately want an isolated Claude
 configuration for testing:
 
 ```text
-node tools/install-local.mjs install dist/ambicode-0.3.1 --config-dir /absolute/path/to/test-config
+node tools/install-local.mjs install dist/ambicode-0.6.0 --config-dir /absolute/path/to/test-config
 node tools/install-local.mjs inspect --config-dir /absolute/path/to/test-config
 ```
 
@@ -234,7 +241,7 @@ stages and validates the replacement first, preserves the previous source until
 native postconditions pass, and writes state atomically.
 
 ```text
-node tools/install-local.mjs install dist/ambicode-0.3.1
+node tools/install-local.mjs install dist/ambicode-0.6.0
 node tools/install-local.mjs uninstall
 ```
 
@@ -258,7 +265,7 @@ command. Otherwise confirm the install command did not inherit an unintended
 `CLAUDE_CONFIG_DIR`.
 
 **Skills are absent in the target repository.** Confirm plugin details report
-the five skills, start Claude with the target repository as its working
+the six skills, start Claude with the target repository as its working
 directory, then run `/reload-plugins`. Project/local installs must use the same
 canonical `--project-dir` recorded during installation.
 

@@ -10,7 +10,7 @@ import type { LedgerEntry } from '#types/modules/evidence';
 import type { AdvanceInput, StartInput, StepMessage } from '#types/harness';
 import { SESSION_A } from './ids.ts';
 
-const STEPS = ['plan/fetch', 'task/red', 'task/green', 'task/fix', 'task/write', 'task/review', 'review/agent'];
+const STEPS = ['investigate/fetch', 'task/change', 'task/change-work', 'task/fix', 'task/fix-work', 'task/write', 'review/agent', 'review/agent-work'];
 
 export const ORDERS = 'export function total(amounts: number[]): number {\n  return amounts.reduce((a, b) => a + b);\n}\n';
 
@@ -27,9 +27,9 @@ export async function taskFixture(options: { config?: string; pack?: string } = 
   let reviews = 0;
 
   const start = (input: Partial<StartInput> = {}): Promise<StepMessage> =>
-    fx.engine.start({ skill: 'task', text: 'fix `total` for an empty list', requirements: [], task: CHECK_TASK, cwd: fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: fx.scratchpad, ...input });
+    fx.engine.start({ skill: 'task', text: 'fix `total` for an empty list iteration 1', requirements: [], task: CHECK_TASK, cwd: fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: fx.scratchpad, ...input });
   const next = (input: Partial<AdvanceInput> = {}): Promise<StepMessage> =>
-    fx.engine.advance({ task: CHECK_TASK, session: SESSION_A, cause: 'route-next', scratchpadDir: fx.scratchpad, ...input });
+    fx.engine.advance({ task: CHECK_TASK, cause: 'route-next', scratchpadDir: fx.scratchpad, ...input });
   /** The user's answer to the latest print of `gate`, as the AskUserQuestion hook records it. */
   const hook = async (gate: string, option: string): Promise<StepMessage> => {
     const print = (await fx.kinds(CHECK_TASK, 'gate')).findLast((entry) => entry['gate'] === gate);
@@ -44,22 +44,26 @@ export async function taskFixture(options: { config?: string; pack?: string } = 
     const entry = await append({ kind: 'check', key: 'app/unit', files: ['src/a.spec.ts'], exit, phase, ms: 3 });
     return next({ cause: 'check', produced: [entry.id] });
   };
-  const format = async (outcome: 'formatted' | 'unconfigured' = 'formatted'): Promise<StepMessage> => {
-    const entry = await append({ kind: 'format', key: 'app/format', files: [], exit: outcome === 'formatted' ? 0 : null, via: 'model', outcome });
-    return next({ cause: 'format', produced: [entry.id] });
+  /** What `check` leaves at a delegated step: the check entry and no tail, so nothing advances. */
+  const held = async (phase: 'red' | 'green', exit = phase === 'red' ? 1 : 0): Promise<void> => {
+    await append({ kind: 'check', key: 'app/unit', files: ['src/a.spec.ts'], exit, phase, ms: 3 });
   };
-  /** What `review --task` leaves: the result file and the `review` entry, then the tail. */
+  /** What the route's review pin leaves: the result file and the `review` entry, then the tail. */
   const review = async (findings: Finding[], extra: { reviewerRan?: boolean } = {}): Promise<StepMessage> => {
     reviews += 1;
-    const reviewId = `r-${reviews}`;
-    const result = path.join('.ambicode', 'reviews', CHECK_TASK, 'result.json');
-    await fx.repo.write(result, JSON.stringify({ ...reviewResult({ kind: 'working', findings }), reviewId, brief: path.join('.ambicode', 'reviews', CHECK_TASK, 'brief.md') }));
-    await fx.repo.write(path.join('.ambicode', 'reviews', CHECK_TASK, 'changed.diff'), 'diff --git a/src/orders.ts b/src/orders.ts\n--- a/src/orders.ts\n+++ b/src/orders.ts\n@@ -1 +1 @@\n-a\n+b\n');
+    // The recorded entry answers the pin's pending one, as the route's record step does; another id would leave that review pending for review.record to fail.
+    const reviewId = String((await fx.kinds(CHECK_TASK, 'review')).findLast((entry) => entry['stage'] === 'pending')?.['reviewId'] ?? `r-${reviews}`);
+    const bundle = path.join('.ambicode', 'tasks', CHECK_TASK, 'reviews', String(reviews));
+    const result = path.join(bundle, 'result.json');
+    await fx.repo.write(result, JSON.stringify({ ...reviewResult({ kind: 'working', findings }), reviewId, brief: path.join(bundle, 'brief.md') }));
+    await fx.repo.write(path.join(bundle, 'changed.diff'), 'diff --git a/src/orders.ts b/src/orders.ts\n--- a/src/orders.ts\n+++ b/src/orders.ts\n@@ -1 +1 @@\n-a\n+b\n');
     const ran = extra.reviewerRan ?? true;
     const entry = await append({ kind: 'review', reviewId, result, status: 'partial', stage: ran ? 'recorded' : 'pending', reviewerRan: ran, findings: findings.length });
-    return next({ cause: ran ? 'review record' : 'review', produced: [entry.id] });
+    return next({ cause: 'route-next', produced: [entry.id] });
   };
   /** Edits the committed source, so `src/orders.ts` is in the touched set. */
   const edit = (): Promise<void> => fx.repo.write('src/orders.ts', ORDERS.replace('a + b)', 'a + b, 0)'));
-  return { ...base, runCheck: base.check, dir, start, next, hook, append, check, format, review, edit, ledger: () => fx.ledger(CHECK_TASK), kinds: (kind: string) => fx.kinds(CHECK_TASK, kind) };
+  /** The work file a delegated step wrote for the implementer. */
+  const work = (step = 'change'): Promise<string> => readFile(path.join(dir, 'steps', `work-${step}.md`), 'utf8');
+  return { ...base, runCheck: base.check, dir, work, start, next, hook, append, check, held, review, edit, ledger: () => fx.ledger(CHECK_TASK), kinds: (kind: string) => fx.kinds(CHECK_TASK, kind) };
 }

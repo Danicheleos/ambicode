@@ -17,10 +17,9 @@ const SAFE_CONFIG = [
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-export interface GitOptions {
+interface GitOptions {
   runner: ProcessRunner;
   repositoryRoot: string;
-  gitDir?: string;
   extraEnv?: Record<string, string>;
 }
 
@@ -46,9 +45,8 @@ export class Git {
     args: readonly string[],
     allowFailure = false,
   ): Promise<{ stdout: string; exitCode: number | null }> {
-    const prefix = this.options.gitDir === undefined ? [] : ['--git-dir', this.options.gitDir];
     const outcome = await this.options.runner.run({
-      argv: ['git', ...prefix, ...SAFE_CONFIG, ...args],
+      argv: ['git', ...SAFE_CONFIG, ...args],
       cwd: this.options.repositoryRoot,
       timeoutMs: GIT_TIMEOUT_MS,
       maxOutputBytes: GIT_MAX_OUTPUT_BYTES,
@@ -93,18 +91,19 @@ export class Git {
     return new Git({ ...this.options, extraEnv: { ...this.options.extraEnv, GIT_INDEX_FILE: indexFile } });
   }
 
-  async markIntentToAdd(): Promise<void> {
-    await this.exec(['add', '--intent-to-add', '--', '.'], true);
+  /** Stages every non-ignored file, untracked ones included. */
+  async addAll(): Promise<void> {
+    await this.exec(['add', '-A', '--', ...scoped(null)], true);
+  }
+
+  /** The tree object of the current index. */
+  async writeTree(): Promise<string> {
+    return (await this.exec(['write-tree'])).trim();
   }
 
   /** This worktree's git directory: its `index` and `HEAD`. */
   async gitDir(): Promise<string> {
     return (await this.exec(['rev-parse', '--path-format=absolute', '--git-dir'])).trim();
-  }
-
-  /** The directory every worktree shares: `info/exclude`, refs, objects. */
-  async gitCommonDir(): Promise<string> {
-    return (await this.exec(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
   }
 
   async isDirty(): Promise<boolean> {
@@ -122,6 +121,12 @@ export class Git {
 
   async topLevel(): Promise<string> {
     return (await this.exec(['rev-parse', '--show-toplevel'])).trim();
+  }
+
+  /** `null` on a detached HEAD. */
+  async currentBranch(): Promise<string | null> {
+    const name = (await this.exec(['symbolic-ref', '--short', '--quiet', 'HEAD'], true)).trim();
+    return name === '' ? null : name;
   }
 
   async hasHead(): Promise<boolean> {
@@ -168,28 +173,6 @@ export class Git {
     ]);
   }
 
-  async showFile(revision: string, repositoryRelativePath: string): Promise<string | null> {
-    const spec = `${revision}:${repositoryRelativePath}`;
-    const kind = (await this.exec(['cat-file', '-t', spec], true)).trim();
-    if (kind !== 'blob') return null;
-    return await this.exec(['show', spec]);
-  }
-
-  async listTree(revision: string, directoryName: string): Promise<string[]> {
-    const spec = directoryName === '' ? `${revision}:` : `${revision}:${directoryName}`;
-    const output = await this.exec(['ls-tree', '-z', spec], true);
-    const names: string[] = [];
-    for (const record of splitNul(output)) {
-      // `<mode> <type> <sha>\t<name>`; the name may itself contain tabs.
-      const tab = record.indexOf('\t');
-      if (tab < 0) continue;
-      const type = record.slice(0, tab).split(' ')[1];
-      if (type !== 'blob') continue;
-      names.push(record.slice(tab + 1));
-    }
-    return names;
-  }
-
   async listFiles(pathspec: string | null): Promise<string[]> {
     const output = await this.exec([
       'ls-files',
@@ -201,6 +184,11 @@ export class Git {
       ...(pathspec === null ? [] : [pathspec]),
     ]);
     return [...new Set(splitNul(output))];
+  }
+
+  /** `--directory` keeps node_modules/ as one entry instead of thousands of files; paths are relative to the repository root, and a lone ignored file stays a file entry for the caller to drop. */
+  async listIgnored(): Promise<string[]> {
+    return splitNul(await this.exec(['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']));
   }
 
   /**
