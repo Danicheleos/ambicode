@@ -2,7 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { contentHash } from '#util/hash';
 import { isObject } from '#util/guards';
-import { isIssueKey } from '#util/issue-key';
+import { isIssueKey, namesKey } from '#util/issue-key';
 import type { HookInput } from '#types/hook';
 import type { CaptureDeps } from '#types/modules/requirements';
 import type { LedgerEntry, TaskDir } from '#types/modules/evidence';
@@ -11,7 +11,7 @@ import type { FileSystem } from '#types/platform/ports';
 // A Confluence page body measured 40-90 KB; 256 KB keeps a long spec whole without letting one result fill the task directory.
 const MAX_CONTENT = 256 * 1024;
 
-const CapturedRequirement = z.strictObject({ key: z.string().min(1), url: z.string(), tool: z.string().min(1), retrievedAt: z.string().min(1), rawHash: z.string().min(1), content: z.string() });
+const CapturedRequirement = z.strictObject({ key: z.string().min(1), url: z.string(), tool: z.string().min(1), retrievedAt: z.string().min(1), rawHash: z.string().min(1), content: z.string(), cutFrom: z.number().nullable() });
 type CapturedRequirement = z.infer<typeof CapturedRequirement>;
 
 const PAGE_PARAM = /^page_?id$/i;
@@ -39,6 +39,26 @@ function linkedKey(input: Record<string, unknown> | undefined, asked: readonly s
 
 /** The last path segment of a URL, so a call that names only the issue key still matches the URL the route asked for. */
 const tailOf = (asked: string): string => asked.split(/[?#]/)[0]!.split('/').filter((segment) => segment !== '').at(-1) ?? asked;
+
+const findText = (value: unknown, name: string, depth = 0): string | null => {
+  if (depth > 6 || !isObject(value) && !Array.isArray(value)) return null;
+  for (const [field, child] of Object.entries(value)) {
+    if (field === name && typeof child === 'string' && child.trim() !== '') return child.trim();
+    const inner = typeof child === 'object' && child !== null ? findText(child, name, depth + 1) : null;
+    if (inner !== null) return inner;
+  }
+  return null;
+};
+
+/** A captured result's own name: the first `summary` (Jira) or `title` (Confluence) string in its JSON, else the key. The key stands in for it when the tool returned prose. */
+export function titleOf(content: string, key: string): string {
+  try {
+    const parsed: unknown = JSON.parse(content);
+    return findText(parsed, 'summary') ?? findText(parsed, 'title') ?? key;
+  } catch {
+    return key;
+  }
+}
 
 export const fileOf = (dir: TaskDir, key: string): string => path.join(dir.requirements, `${key.replace(/[^\w.-]+/g, '_').slice(0, 80)}.${contentHash(key).replace(/^sha256:/, '').slice(0, 8)}.json`);
 
@@ -73,17 +93,25 @@ export async function captureRequirement(input: HookInput, deps: CaptureDeps): P
   if (deps.asked.length === 0 || (tool !== 'WebFetch' && !tool.startsWith('mcp__'))) return null;
   const given = JSON.stringify(input.tool_input ?? {});
   const url = typeof input.tool_input?.['url'] === 'string' ? input.tool_input['url'] : '';
-  const asked = deps.asked.find((candidate) => given.includes(candidate) || given.includes(tailOf(candidate)));
+  const asked = deps.asked.find((candidate) => namesKey(given, candidate) || namesKey(given, tailOf(candidate)));
   // A child, parent or linked item is evidence only while the fetch step runs and never stands in for the asked source.
   const key = asked ?? (deps.view.position === FETCH_STEP ? linkedKey(input.tool_input, deps.asked) : null);
-  const content = resultText(input.tool_response).trim().slice(0, MAX_CONTENT);
-  if (key === null || content === '') return null;
+  const whole = resultText(input.tool_response).trim();
+  if (key === null || whole === '') return null;
+  return saveRequirement(deps, { key, url, tool, whole, relation: asked === undefined ? 'linked' : 'asked' });
+}
+
+/** Writes one requirement file and its ledger row; null when the route's chain already holds that content under the key. */
+export async function saveRequirement(deps: Pick<CaptureDeps, 'runtime' | 'dir' | 'ledger' | 'view'>, source: { key: string; url: string; tool: string; whole: string; relation: 'asked' | 'linked' }): Promise<LedgerEntry | null> {
+  const { key, url, tool, whole } = source;
+  const cut = whole.length > MAX_CONTENT;
+  const content = whole.slice(0, MAX_CONTENT);
   const rawHash = contentHash(content);
   const read = await deps.ledger.read();
   const chain = read.state === 'ok' ? read.entries.filter((entry) => deps.view.chainIds.includes(entry.kind === 'route' ? entry.id : String(entry['route'] ?? ''))) : [];
   if (chain.some((entry) => entry.kind === 'requirement' && entry['key'] === key && entry['rawHash'] === rawHash)) return null;
-  const text = `${JSON.stringify({ key, url, tool, retrievedAt: deps.runtime.clock.now().toISOString(), rawHash, content }, null, 2)}\n`;
+  const text = `${JSON.stringify({ key, url, tool, retrievedAt: deps.runtime.clock.now().toISOString(), rawHash, content, cutFrom: cut ? whole.length : null }, null, 2)}\n`;
   await deps.runtime.fs.mkdirp(deps.dir.requirements);
   await deps.runtime.fs.writeText(fileOf(deps.dir, key), text);
-  return deps.ledger.append({ kind: 'requirement', route: deps.view.routeId, key, via: tool, rawHash, bytes: Buffer.byteLength(text), relation: asked === undefined ? 'linked' : 'asked', capture: 'full' });
+  return deps.ledger.append({ kind: 'requirement', route: deps.view.routeId, key, via: tool, rawHash, bytes: Buffer.byteLength(text), relation: source.relation, capture: cut ? 'cut' : 'full' });
 }

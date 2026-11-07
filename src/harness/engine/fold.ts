@@ -2,6 +2,9 @@ import type { GateDef, Qualified, When } from '../definition/routes.ts';
 import type { RouteDef, StepDef } from '#types/harness';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { Chain } from '#types/modules/evidence';
+import { mrRequirements } from '#modules/requirements/capture/has-requirement';
+import { askedKeys } from '#modules/requirements/envelope/envelope';
+import { sourceId } from '#util/issue-key';
 import { buildChain, cycleEntries, exitOf, isBoundAnswer, isBoundKind, latestBound, liveHeads, text } from '#modules/evidence/ledger-chain';
 
 export { buildChain, exitOf, isBoundAnswer, latestBound, liveHeads };
@@ -20,8 +23,8 @@ export function matches(entry: LedgerEntry, qualified: Qualified): boolean {
   switch (qualified.kind) {
     case 'note': return entry['note'] === qualified.value;
     case 'policy': return entry['stage'] === qualified.value;
-    // A green needs exit 0 and a red a failing exit: an unproven run keeps the step open until the check limit releases it.
-    case 'check': return entry['phase'] === qualified.value && (entry['exit'] === 0) === (qualified.value === 'green');
+    // A green needs exit 0: an unproven run keeps the step open until the check limit releases it.
+    case 'check': return entry['phase'] === qualified.value && entry['exit'] === 0;
     case 'requirement': return entry['capture'] === qualified.value;
     case 'review': return entry['stage'] === qualified.value;
     default: return true;
@@ -38,23 +41,42 @@ function windowStart(def: RouteDef, entries: readonly LedgerEntry[], stepIndex: 
   return index + 1;
 }
 
-interface FoldContext { args: { iteration?: number | null; hasRequirement?: boolean; target?: { mr?: string | null } } }
+interface FoldContext { args: { iteration?: number | null; headless?: boolean; noReview?: boolean; hasRequirement?: boolean; text?: string; requirements?: string[]; target?: { mr?: string | null } }; captured: readonly string[] }
+
+const estimateAsks = (all: readonly LedgerEntry[]): boolean =>
+  all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'estimate-step' && entry['status'] === 'completed')?.['asks'] === true;
 
 function evaluate(when: When, all: readonly LedgerEntry[], context: FoldContext, gateWindow: (gate: string) => readonly LedgerEntry[], opener: LedgerEntry | undefined, step: StepDef): boolean {
   switch (when.predicate) {
     case 'args.hasRequirement': return context.args.hasRequirement === true;
     case 'args.hasMergeRequest': return typeof context.args.target?.mr === 'string';
+    case 'mr.requirements': return mrRequirements(all).length > 0;
+    // Keys the task's earlier routes captured ride on the head entry; this route's own captures are in its entries.
+    case 'requirements.missing': {
+      if (context.args.hasRequirement !== true && mrRequirements(all).length === 0) return false;
+      const have = new Set([...context.captured, ...all.filter((entry) => entry.kind === 'requirement').map((entry) => String(entry['key']))].map(sourceId));
+      return askedKeys({ requirements: context.args.requirements ?? [], text: context.args.text ?? '' }, all).some((key) => !have.has(sourceId(key)));
+    }
+    // The estimate step records whether a refusal needs the human; a route that never ran it asks nothing.
+    case 'estimate.asks': return estimateAsks(all);
+    case 'estimate.run': return !estimateAsks(all);
     case 'map.empty': {
       const map = all.findLast((entry) => entry.kind === 'map');
       return map !== undefined && map['candidates'] === 0;
     }
-    case 'iteration.named': return typeof context.args.iteration === 'number';
-    case 'iteration.unnamed': return typeof context.args.iteration !== 'number';
-    // The start step recorded which iteration this route is at and how many the plan has.
-    case 'iterations.continue': {
-      const start = all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start');
-      return typeof context.args.iteration !== 'number' && Number(start?.['iteration']) < Number(start?.['iterations']);
-    }
+    // Only an interactive session is offered anything: a headless one has no one to answer and no review to run, so neither predicate holds for it.
+    case 'iteration.named': return typeof context.args.iteration === 'number' && context.args.headless !== true;
+    case 'iteration.unnamed': return typeof context.args.iteration !== 'number' && context.args.headless !== true;
+    // The same two, minus `--no-review`: only the review steps ask this; the end checks keep the plain predicates.
+    case 'review.offered': return typeof context.args.iteration === 'number' && context.args.headless !== true && context.args.noReview !== true;
+    case 'review.unasked': return typeof context.args.iteration !== 'number' && context.args.headless !== true && context.args.noReview !== true;
+    // Only a full key (no file form) is asked about; the scoped ones run unasked, so a project without one has nothing to offer.
+    case 'checks.offer': return typeof context.args.iteration === 'number' && context.args.headless !== true && Number(all.findLast((entry) => entry.kind === 'baseline')?.['full']) > 0;
+    // The end checks run without a question where one route covers every iteration, or a headless run named one (nothing else will).
+    case 'checks.auto': return typeof context.args.iteration !== 'number' || context.args.headless === true;
+    // The start step recorded whether a plan brief or an investigation exists, by the functions the context map reads them with.
+    case 'task.seeded': return all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start')?.['seeded'] === true;
+    case 'task.unseeded': return all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start')?.['seeded'] !== true;
     case 'revised': return opener?.kind === 'revise' && opener['from'] === step.id;
     case 'any': return when.of.some((part) => evaluate(part, all, context, gateWindow, opener, step));
     case 'gate.is': return latestBound(gateWindow(when.gate), when.gate)?.['answer'] === when.option;
@@ -102,7 +124,7 @@ interface Fold {
 
 export function foldRoute(def: RouteDef, chain: Chain): Fold {
   const head = chain.head;
-  const context: FoldContext = { args: (head['args'] ?? {}) as FoldContext['args'] };
+  const context: FoldContext = { args: (head['args'] ?? {}) as FoldContext['args'], captured: Array.isArray(head['captured']) ? head['captured'].map(String) : [] };
   const steps: StepState[] = [];
   let position: StepDef | null = null;
   // A gate's answer is read in its own step's window: a revise to a later step does not unanswer it.

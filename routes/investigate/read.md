@@ -1,7 +1,8 @@
-Read the code the question is about.
-Give the answer once, as your final message: it is saved as the investigation note.
-- The map lists leads, not answers.
-- Cite the repository-relative `path:line` for each claim, the full path every time, never a bare file name; mark assumptions.
-- If the premise is not in the code, say so; answer from what exists.
-- Files question: answer for the whole request as written. List each file it edits (types, schema, DTO, mocks, routes and tests included) and any file its requirements may need, naming that assumption. Skip files that only explain, and similar features the request does not name.
+Start from the map: open its top rows that fit the question at their spans before your own search; then search its unmatched words.
+Your final message is the report, saved once as the investigation note. Sections in this order, each may say "none":
+- **Answer**: one or two sentences. If the premise is not in the code, say so here.
+- **Findings**: claims about repo code, each with `path:line` or `path:from-to`, repo-relative, never a bare file name; inferred ones marked.
+- **Code to change and to reuse**: file or symbol, one line each: what changes there, or what to call; inferred ones marked.
+- **Open questions**: what you could not settle and what would settle it.
+A section or format the request itself asks for is added after these, as asked.
 Edit nothing.

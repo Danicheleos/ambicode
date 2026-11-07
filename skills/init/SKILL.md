@@ -1,15 +1,17 @@
 ---
 name: init
-description: "Set up AMBICODE in this repository: .ambicode/ folder, config.yaml, policy packs, candidate rules and learning context. Run once per project."
+description: "Set up AMBICODE in this repository: .ambicode/ folder, config.yaml, policy packs, and candidate rules. Run once per project."
 argument-hint: "[--auto]"
 disable-model-invocation: true
-allowed-tools: Bash(node *skills/init/scripts/*) Bash(node *ambicode.mjs config *) Bash(node *ambicode.mjs context write*) Bash(node *ambicode.mjs route start rules*) Read Write(.ambicode/config.yaml) Write(.ambicode/policies/drafts/**) Glob Grep Agent AskUserQuestion WebSearch
+allowed-tools: Bash(node *skills/init/scripts/*) Bash(node *ambicode.mjs config *) Bash(node *ambicode.mjs context index*) Bash(node *ambicode.mjs policy check*) Bash(node *ambicode.mjs route start rules*) Read Write(//**/.ambicode/config.yaml) Write(//**/.ambicode/policies/drafts/**) Glob Grep Agent AskUserQuestion WebSearch
 ---
-`--auto` in `$ARGUMENTS`: never ask, skip manual and web rules. Run commands plain; never poll.
+`--auto` in `$ARGUMENTS` alone decides: with it never ask, skip WebSearch and the rules route (drafts are still written); without it ask and start the rules route even if a notice calls the session non-interactive. Run commands plain, never alias a command to a shell variable (a chain repeats the full path); never poll.
 
-1. `node "${CLAUDE_PLUGIN_ROOT}/skills/init/scripts/scaffold.mjs" --task init`. Exit 2: stop, tell user. `configExisted` and not `--auto`: AskUserQuestion: refresh or abort.
-2. Read `.ambicode/config.yaml`. Launch `ambicode:scout` in background (`model`/`effort`: `skills.init.scout`), prompt: "Map this repo, write the context, return your report."
-3. One Glob for manifests and lockfiles (depth 2), read them, derive `ecosystem`, `commands`, `checks.<name>.{all,file}` (`{file}` placeholder). Unknown stays null. Hold them for step 4; end your turn.
-4. On the scout's report: `paths`, `include`, `exclude`, and per project `packs`, picked by the scout's findings from `node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" config packs --list`. One Write of `.ambicode/config.yaml` (template shape; no `rules` key). `config packs --task init` copies the named built-ins to `.ambicode/policies/`. `config validate --task init`; on errors one corrective Write.
-5. Rules are packs, never config. Candidates: the scout's conventions, unless `--auto` one WebSearch of core-stack practice and one AskUserQuestion for the user's own. Draft them per `references/rules.md`, then `node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start rules --task init` (not with `--auto`); the user applies them at its table.
-6. Summary: projects, packs, checks found/missing, context files, drafts waiting, open questions. Errors: `references/outcomes.md`.
+1. `node "${CLAUDE_PLUGIN_ROOT}/skills/init/scripts/scaffold.mjs" --task init`. Exit 2: stop, tell user. `configExisted`: ask: refresh or abort.
+2. Read root `*.md` and the layout (depth 2) in one turn. Find the stack and defining files; derive `ecosystem`, `commands`.
+3. Launch `ambicode:scout` in background with scaffold's `scout` `model`, `effort`. Prompt it for its report. Same turn, in parallel: read `references/rules.md` and `skills/rules/references/pack-format.md`, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" config packs --list`.
+4. Find the stack's configuration and rule files; derive its usual checks from them, defining files winning; fill `checks.<name>.{all,file}` (`{file}` placeholder), else null. Hold; end turn.
+5. On its report, parallel Writes in one turn: `.ambicode/config.yaml` (template shape): `paths`, `include`, `exclude`, `skills.review.excludePaths` = `reviewExclude`, per project `packs` from findings and `--list`, ids exactly as it prints them; and step 6's drafts.
+6. Always draft the scout's `conventions` candidates per `references/rules.md`, also with `--auto`. Else one WebSearch (core stack), one AskUserQuestion (the user's own).
+7. One Bash call, full paths, `;`-joined: `config packs --task init`, `config validate --task init`, `context index --task init`, `policy check --drafts`. Corrective Write only for problems or warnings. Unless `--auto`: `node "${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs" route start rules --task init`.
+8. Summary: projects, packs, checks found/missing, drafts, questions. Errors: `references/outcomes.md`.

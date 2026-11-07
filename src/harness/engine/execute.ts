@@ -1,7 +1,10 @@
 import path from 'node:path';
 import { gapsOf } from '#modules/evidence/report/report';
+import { requirementGapsOf } from '#modules/requirements/envelope/render';
+import { fitMapText } from '#modules/search/map';
 import { shellQuote } from '#modules/checks/run/run';
 import { AmbicodeError } from '#util/errors';
+import { contentHash } from '#util/hash';
 import { exitRoute, reviseTo, serviceGate } from '../gates/answers.ts';
 import { currentIn, exitOf, foldRoute, humanRevisesLeft, matches, windowOf } from './fold.ts';
 import { gatePrintText, gateThen, raiseGate } from '../gates/gates.ts';
@@ -51,15 +54,21 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
     return check === undefined ? null : commandFor(`check --task ${run.task} --name <key> --file <file> --phase ${check.value} (key from checks.runnable)`);
   }
 
-  const delegated = (run: Run, step: StepDef): string | null =>
-    step.work === null ? null : `launch the subagent on ${workPath(run, step)}; when it returns, run ${commandFor(`route next --task ${run.task}`)}`;
+  // The implementer records the check and ends its own step with `route next`; the hook hands main the step it reached. The reviewer's step ends with main's `route next`.
+  const delegated = (run: Run, step: StepDef): string | null => {
+    if (step.work === null) return null;
+    const next = commandFor(`route next --task ${run.task}`);
+    return step.produces.some((produced) => produced.kind === 'check')
+      ? `launch the subagent on ${workPath(run, step)}; it runs ${next} itself and the next step arrives when it returns`
+      : `launch the subagent on ${workPath(run, step)}; when it returns, run ${next}`;
+  };
 
   function producerHint(run: Run, step: StepDef): string {
     if (answersAsNote(step)) return 'your final message, which is saved as the note';
     const note = step.produces.find((produced) => produced.kind === 'note');
     if (note?.value) return commandFor(`note save --task ${run.task} --kind ${note.value}`);
-    // A red check is run by the implementer, which needs the check command, not the launch it is already inside.
-    return (run.cause === 'check' ? null : delegated(run, step)) ?? checkCommand(run, step) ?? commandFor(`route next --task ${run.task}`);
+    // Only the implementer's step has a product to miss, and the implementer needs the check command, not the launch it is already inside.
+    return checkCommand(run, step) ?? commandFor(`route next --task ${run.task}`);
   }
 
   function endingCommand(run: Run, step: StepDef): string {
@@ -89,9 +98,25 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
     for (const entry of entries) if (entry.kind === 'acceptance' && entry['unbound'] !== true) answers.set(String(entry['gate']), String(entry['answer']));
     const notes = new Map<string, string>();
     for (const entry of entries) if (entry.kind === 'note') notes.set(String(entry['note']), String(entry['path']));
-    if (notes.has('plan')) notes.delete('plan-draft');
     const parts = [...[...answers].map(([gate, answer]) => `${gate}: ${answer}`), ...[...notes].map(([kind, file]) => `${kind} saved at ${file}`)];
     return parts.length === 0 ? '' : ` Recorded: ${parts.join('; ')}.`;
+  }
+
+  /** The Plan block: the plan's path and one line per `## Iteration N: <title>` with the first sentence of its Goal. */
+  async function planSummary(run: Run): Promise<string> {
+    const text = await run.runtime.fs.readText(run.dir.plan).catch(() => null);
+    const status = text === null ? null : /^---\n(?:(?!---\n).*\n)*?status:[ \t]*(\w+)/.exec(text)?.[1] ?? null;
+    const lines = [`Plan${status === null ? '' : ` (${status})`}: ${path.relative(run.dir.repositoryRoot, run.dir.plan).split(path.sep).join('/')}`];
+    if (text !== null) {
+      for (const section of text.split(/^(?=## )/m).filter((part) => part.startsWith('## Iteration '))) {
+        const title = /^## Iteration (\d+):?[ \t]*(.*)$/m.exec(section);
+        if (title === null) continue;
+        const goal = /^\s*(?:[-*]\s*)?\*Goal\*:?\s*(.+)$/m.exec(section)?.[1] ?? '';
+        const sentence = (/^.*?[.!?](?=\s|$)/.exec(goal)?.[0] ?? goal).trim();
+        lines.push(`${title[1]}. ${title[2]!.trim()}${sentence === '' ? '' : `: ${sentence}`}`);
+      }
+    }
+    return `${lines.join('\n')}\n\n`;
   }
 
   async function finish(run: Run): Promise<Part> {
@@ -110,9 +135,12 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
     // After `ended: human (no-check)` the model went on editing; the end says what is left to do.
     const after = 'Make no more edits or route calls; write your final message';
     const unverified = gaps.length === 0 ? '' : `Not verified:\n${gaps.map((gap) => `- ${gap}`).join('\n')}\n\nThe Stop hook blocks your final message once if it leaves one of these out.\n\n`;
+    // "Done." left the user without the iterations or the plan path; the closing now carries both, so the model copies it and does not retell the plan.
+    const plan = run.def.skill === 'plan' && !status.startsWith('ended') ? await planSummary(run) : '';
+    const closing = run.def.skill === 'plan' ? `the Plan block above as is${gaps.length === 0 ? '' : ', then each Not verified item'}` : `what was done in plain words${gaps.length === 0 ? '' : ', then each Not verified item'}`;
     const body = status.startsWith('ended')
       ? `The route has ended.\n\n${unverified}${after}, saying why it ended.`
-      : `The route is complete.${recordedLine(chain.entries)}\n\n${unverified}${after}: what was done in plain words${gaps.length === 0 ? '' : ', then each Not verified item'}.`;
+      : `The route is complete.${recordedLine(chain.entries)}\n\n${plan}${unverified}${after}: ${closing}.`;
     return (await partOf(run, null, header, body)).part;
   }
 
@@ -152,7 +180,6 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
         Object.assign(record, result.record);
         if (result.exit !== undefined) exit = result.exit;
         if (result.exitDetail !== undefined) exitDetail = result.exitDetail;
-        if (result.restart === true) run.restart = true;
         continue;
       }
       if (result.state === 'raise') {
@@ -169,24 +196,30 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
       return failure(run, step, { code: 'route-produces-missing', message: `Step ${step.id} ran but did not record ${names.join(', ')}.`, recoverable: false });
     }
     await append(run, { ...record, kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, ...(exit === undefined ? {} : { exit }) });
-    if (exit !== undefined) await exitRoute(run, exit, exitDetail, run.restart ? { complete: true } : {});
+    if (exit !== undefined) await exitRoute(run, exit, exitDetail);
     return null;
   }
 
   async function failure(run: Run, step: StepDef, result: { code: string; message: string; recoverable: boolean; revise?: { args: Readonly<Record<string, readonly string[]>> } }): Promise<Part | null> {
-    // A crash is not a result to record: the step has produced nothing, so it would run again forever.
+    // A crash is not a result to record under `onFail: record`: the step has produced nothing, so it would run again forever.
     const record = step.onFail === 'record' && result.recoverable;
     const onFail = step.onFail === 'record' ? null : step.onFail;
-    const args = onFail === null ? {} : { ...onFail.args, ...result.revise?.args };
-    await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'failed', cause: run.cause, code: result.code, message: result.message.slice(0, 300), ...(onFail === null ? {} : { revise: args }), ...(record ? { recorded: true } : {}) });
+    // A failure that names no findings still tells the model why it is back: a bare repeat of the step left it with nothing to act on.
+    const args = onFail === null ? {} : { ...onFail.args, ...(result.revise?.args ?? { [step.id]: [result.message.slice(0, FAILURE_MESSAGE_CHARS)] }) };
+    await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'failed', cause: run.cause, code: result.code, message: result.message.slice(0, FAILURE_MESSAGE_CHARS), ...(onFail === null ? {} : { revise: args }), ...(record ? { recorded: true } : {}) });
     if (record) {
       await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, failed: true });
       return null;
     }
     if (onFail !== null) {
-      // The step ran and its result is on record; the failure is what the route wants redone (S4).
-      await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, failed: true });
-      await reviseTo(run, { target: onFail.target, args }, 'code', { reason: `${step.id}: ${result.code}`, raisedBy: step.id });
+      // A result (recoverable) stands as the step's completed result. A crash does not: the step is only marked completed once the revise is refused,
+      // so the route goes on as a recorded gap instead of re-running the crash on every `route next`.
+      if (result.recoverable) await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, failed: true });
+      // A revise past its repeat limit leaves only a bare limit gap; the failure itself stays a Not verified line.
+      if (!(await reviseTo(run, { target: onFail.target, args }, 'code', { reason: `${step.id}: ${result.code}`, raisedBy: step.id }))) {
+        if (!result.recoverable) await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, failed: true });
+        await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'failed', cause: run.cause, code: result.code, message: result.message.slice(0, FAILURE_MESSAGE_CHARS), recorded: true });
+      }
       return null;
     }
     const error = step.onError;
@@ -194,7 +227,8 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
       await exitRoute(run, error.reason, `${result.code}: ${result.message.slice(0, 200)}`);
       return finish(run);
     }
-    throw new AmbicodeError(result.code, result.message, {});
+    // The step failed and the route stays live: the error is all the user sees, so it names both exits.
+    throw new AmbicodeError(result.code, result.message, { details: [`The route is still open at step ${step.id}. Retry: ${cli} route next --task ${run.task}`, `Give up: ${cli} route stop --task ${run.task} --reason blocked --detail "${step.id}: ${result.code}"`] });
   }
 
   async function runModel(run: Run, step: StepDef, fold: Fold): Promise<Part | null> {
@@ -213,17 +247,21 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
         await append(run, { kind: 'step', step: step.id, actor: 'model', status: 'repeated', cause: run.cause });
       }
       prefix = `Not done yet: ${missing.join(', ')} is not on record. Produce it with: ${producerHint(run, step)}.\n\n`;
-      // A red check would re-send the whole step, which the model already holds.
+      // A failed check would re-send the whole step, which the model already holds.
       if (run.cause === 'check') return (await partOf(run, step, `[ambicode] ${run.def.skill} · task ${run.task} · step ${step.id} (${step.index + 1}/${run.def.steps.length})`, prefix.trimEnd())).part;
     }
     // The request goes whole into a work file only where its text asks for it: the reviewer judges the code, not the author's goal.
-    const request = ((run.head['args'] ?? {}) as RouteArgs).text.trim();
-    const fill = (text: string): string => text.replaceAll('{cli}', cli).replaceAll('{task}', run.task).replaceAll('{work}', workPath(run, step)).replaceAll('{request}', request).replaceAll('{repo}', shellQuote(run.dir.repositoryRoot));
+    const headArgs = (run.head['args'] ?? {}) as RouteArgs;
+    const typed = (headArgs.rawText ?? headArgs.text).trim();
+    // The ticket captured as the `request` source (by any route of the task, as the envelope reads it) is delivered in the envelope: repeating it here doubled it.
+    const everything = await run.ledger.read();
+    const captured = everything.state === 'ok' && everything.entries.some((entry) => entry.kind === 'requirement' && entry['key'] === 'request' && entry['rawHash'] === contentHash(typed));
+    const request = captured ? 'The ticket as typed is the `request` source under `## envelope` below.' : typed;
+    const fill = (text: string): string => text.replaceAll('{cli}', cli).replaceAll('{task}', run.task).replaceAll('{steps}', run.dir.steps).replaceAll('{plan}', run.dir.plan).replaceAll('{policy}', payloadFile(run.dir, chainKey([...chainOf(run).ids]), 'policy:before-work')).replaceAll('{work}', workPath(run, step)).replaceAll('{request}', request).replaceAll('{repo}', shellQuote(run.dir.repositoryRoot));
     const instruction = fill(step.instruction!);
     const nowLine = instruction.split('\n').find((line) => line.trim() !== '')!.replace(/^#+\s*/, '');
-    // `Now:` carries the first line whole unless stepHeader clips it (over 160 and no backtick); a heading stays, it is the shape the step asks for.
-    const flat = nowLine.replace(/\s+/g, ' ').trim();
-    const body = /^\s*#/.test(instruction) || (flat.length > 160 && !flat.includes('`')) ? instruction : instruction.replace(/^\s*[^\n]*\n?/, '').trimStart();
+    // `Now:` carries the first line whole; a heading stays, it is the shape the step asks for.
+    const body = /^\s*#/.test(instruction) ? instruction : instruction.replace(/^\s*[^\n]*\n?/, '').trimStart();
     const launch: string[] = body === '' ? [] : [body];
     // A delegated step's own message only launches the subagent; everything it would have carried goes to the work file.
     const sections: string[] = step.work === null ? launch : [fill(step.work)];
@@ -236,24 +274,48 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
     // A code revise re-asks for the same inputs: the model has them, so only the revise text is new.
     const resent = step.work === null && reviseEntry?.kind === 'revise' && reviseEntry['via'] === 'code' && fold.chain.entries.slice(0, start).some((entry) => entry.kind === 'step' && entry['step'] === step.id && entry['status'] === 'delivered');
     const unchanged: string[] = [];
-    for (const key of step.payload) {
+    for (const entry of step.payload) {
+      // `file:<key>` delivers a pointer to the saved payload, not its text: the rules of a plan can outgrow the hook.
+      const pointer = entry.startsWith('file:');
+      const key = pointer ? entry.slice('file:'.length) : entry;
       const chain = chainKey([...chainOf(run).ids]);
       const payload = await loadPayload(run.runtime.fs, run.dir, chain, key);
       if (payload === null || payload.trim() === '') continue;
       if (resent) unchanged.push(path.relative(run.dir.repositoryRoot, payloadFile(run.dir, chain, key)));
-      else sections.push(`## ${key}\n${payload}`);
+      else if (pointer) {
+        // The gap lines ride inline: a step that never opens the file must still see what was not captured.
+        const gaps = key === 'envelope' ? requirementGapsOf(payload) : '';
+        sections.push(`## ${key}\nRead ${payloadFile(run.dir, chain, key)} (${Buffer.byteLength(payload)} bytes) with your first reads.${gaps === '' ? '' : `\n${gaps}`}`);
+      } else sections.push(`## ${key}\n${payload}`);
     }
     if (step.work !== null) {
       await run.runtime.fs.mkdirp(run.dir.steps);
       await run.runtime.fs.writeText(workPath(run, step), `<!-- ambicode work: ${run.def.skill}/${step.id}, task ${run.task} -->\n\n${sections.join('\n\n')}\n`);
-      sections.splice(0, sections.length, ...launch);
+      // The closing report is written by the implementer that printed this step: its brief follows inline so it needs no Read, and the file stays for the subagent main launches.
+      if (!isClosing(fold, step)) sections.splice(0, sections.length, ...launch);
+      else sections.splice(0, 0, ...launch);
     }
     if (unchanged.length > 0) sections.push(`Inputs unchanged since the last delivery: ${unchanged.join(', ')}`);
     const closing = isClosing(fold, step);
-    const header = stepHeader({ skill: run.def.skill, task: run.task, step: step.id, position: step.index + 1, total: run.def.steps.length, now: nowLine, then: closing ? 'write your final message; no route command is needed' : endingCommand(run, step), route: routeLine(fold, step.id) });
+    const header = stepHeader({ skill: run.def.skill, task: run.task, step: step.id, position: step.index + 1, total: run.def.steps.length, now: nowLine, then: closing ? (step.work === null ? 'write your final message; no route command is needed' : `the report is written from the brief below (also in ${workPath(run, step)}). Normally the implementer that printed this step writes the report now. If this step reached the main session instead (the write fallback), the main session launches the implementer on that file.`) : endingCommand(run, step), route: routeLine(fold, step.id), ...iterationOf(run) });
+    // The map is the one section that can be shorter: cut to what remains under the channel limit once the rest is known; the ledger `map` entry keeps the full stats.
+    let mapCut = 0;
+    const mapAt = step.work === null ? sections.findIndex((section) => section.startsWith('## map\n')) : -1;
+    if (mapAt !== -1) {
+      const notes = run.notes.length === 0 ? 0 : run.notes.join('\n').length + 2;
+      const over = `${header}\n\n${prefix}${sections.join('\n\n')}`.trimEnd().length + notes - limitOf(run.channel);
+      if (over > 0) {
+        const mapText = sections[mapAt]!.slice('## map\n'.length);
+        const fit = fitMapText(mapText, mapText.length - over);
+        if (fit !== null) {
+          sections[mapAt] = `## map\n${fit.text}`;
+          mapCut = fit.cut;
+        }
+      }
+    }
     const { part, composed } = await partOf(run, step, header, `${prefix}${sections.join('\n\n')}`);
     if (!delivered) {
-      const entry = await append(run, { kind: 'step', step: step.id, actor: 'model', status: 'delivered', cause: run.cause, channel: run.channel, bytes: part.bytes, ...(part.file === null ? {} : { file: part.file }) });
+      const entry = await append(run, { kind: 'step', step: step.id, actor: 'model', status: 'delivered', cause: run.cause, channel: run.channel, bytes: part.bytes, ...(mapCut === 0 ? {} : { mapCut }), ...(part.file === null ? {} : { file: part.file }) });
       await writeStepFile(run.runtime.fs, composed, `ambicode step: ${run.def.skill}/${step.id}, task ${run.task}, ${part.bytes} bytes, ${entry.id}`);
     } else {
       await writeStepFile(run.runtime.fs, composed, `ambicode step: ${run.def.skill}/${step.id}, task ${run.task}, ${part.bytes} bytes`);
@@ -325,7 +387,8 @@ function reviseArgsOf(entries: readonly LedgerEntry[], start: number, step: Step
 function payloadKey(call: Call): string {
   switch (call.name) {
     case 'script': return `script:${call.params[0] ?? ''}`;
-    case 'search.map': return 'map';
+    // The reviewer brief's map must not replace the task map that `change` reads.
+    case 'search.map': return call.params[1] === 'review' ? 'map:review' : 'map';
     // The activity is part of the key: the reviewer brief's stage must not overwrite the rules the task's own steps read.
     case 'policy.stage': return call.params.length > 1 ? `policy:${call.params.join(':')}` : `policy:${call.params[0] ?? ''}`;
     case 'requirements.normalize': return 'envelope';
@@ -337,8 +400,26 @@ function payloadKey(call: Call): string {
 }
 
 export const CLI_LIMIT = 8000;
-export const HOOK_LIMIT = 9800;
+// The ledger keeps a failure whole enough to diagnose: a script crash is ~700 characters of stack (script.ts caps its stderr at 1,800 plus the script path); 300 cut it to its last frames.
+const FAILURE_MESSAGE_CHARS = 2000;
+/**
+ * Claude Code saves hook output over 10,000 characters to a file and injects a 2,000-character preview (changelog: "Changed hook output over 10,000
+ * characters to be saved to disk"). On the first prompt of a session the session contract (1022 characters + 2 separator) precedes the step in the
+ * same additionalContext: real read steps of 9008-9111 bytes spilled and the map never reached the model, one of 8711 did not.
+ * 10,000 - 1024 = 8976, less a margin for the contract growing.
+ */
+export const HOOK_LIMIT = 8800;
+const limitOf = (channel: DeliveryChannel): number => (channel === 'hook' ? HOOK_LIMIT : CLI_LIMIT);
 const PREVIEW_CHARS = 300;
+
+/**
+ * The task route's start step records which iteration this route is at. Without it in the header a later iteration prints the same line as the one before,
+ * and a headless model read the third identical "change (7/17)" as a stuck route and stopped (a bench run, 11-47-42).
+ */
+const iterationOf = (run: Run): { iteration?: string } => {
+  const start = run.entries.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['route'] === run.head.id);
+  return typeof start?.['iteration'] === 'number' && typeof start['iterations'] === 'number' ? { iteration: `${typeof start['through'] === 'number' && start['through'] > start['iteration'] ? `${start['iteration']}-${start['through']}` : start['iteration']}/${start['iterations']}` } : {};
+};
 
 /** The first route of a chain: it stays the same when a later route resumes it. */
 export const chainKey = (ids: readonly string[]): string => ids.at(-1) ?? '';
@@ -347,13 +428,11 @@ export const chainKey = (ids: readonly string[]): string => ids.at(-1) ?? '';
  * The lines every step message starts with: where we are, what to do now, the command that ends the step, and the
  * route around the step (skipped steps are left out).
  */
-export function stepHeader(input: { skill: string; task: string; step: string; position: number; total: number; now: string; then: string; route?: string }): string {
+export function stepHeader(input: { skill: string; task: string; step: string; position: number; total: number; now: string; then: string; route?: string; iteration?: string }): string {
   const now = input.now.replace(/\s+/g, ' ').trim();
-  // A command in backticks is never cut: a cut one cannot be run.
-  const clipped = now.length <= 160 || now.includes('`') ? now : `${now.slice(0, 157)}…`;
   return [
-    `[ambicode] ${input.skill} · task ${input.task} · step ${input.step} (${input.position}/${input.total})`,
-    `Now: ${clipped}`,
+    `[ambicode] ${input.skill} · task ${input.task}${input.iteration === undefined ? '' : ` · iteration ${input.iteration}`} · step ${input.step} (${input.position}/${input.total})`,
+    `Now: ${now}`,
     `Then: ${input.then}`,
     ...(input.route === undefined ? [] : [`Route: ${input.route}`]),
   ].join('\n');
@@ -361,7 +440,7 @@ export function stepHeader(input: { skill: string; task: string; step: string; p
 
 function compose(input: { header: string; body: string; channel: DeliveryChannel; dir: TaskDir; step: string }): Composed {
   const full = input.body === '' ? input.header : `${input.header}\n\n${input.body}`;
-  const limit = input.channel === 'hook' ? HOOK_LIMIT : CLI_LIMIT;
+  const limit = limitOf(input.channel);
   if (full.length <= limit) return { text: full, file: null, full, bytes: Buffer.byteLength(full) };
   const file = path.join(input.dir.steps, `step-${safe(input.step)}.md`);
   const bytes = Buffer.byteLength(full);

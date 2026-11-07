@@ -13,7 +13,9 @@ const DIST = path.join(ROOT, 'dist');
 // holds this repository's acceptance records, which must not ship; shipped docs are
 // named individually in FILE_ALLOWLIST.
 const DIRECTORY_ALLOWLIST = [
-  { from: 'skills', extensions: ['.md'] },
+  { from: 'skills', extensions: ['.md', '.mjs'] },
+  { from: 'agents', extensions: ['.md'] },
+  { from: 'templates', extensions: ['.md', '.yaml'] },
   { from: 'prompts', extensions: ['.md'] },
   { from: 'policies', extensions: ['.yaml', '.md'] },
   { from: 'scripts/chunks', extensions: ['.mjs'] },
@@ -227,7 +229,9 @@ async function buildZip(stagingParent, version) {
 }
 
 async function main() {
-  execFileSync('node', ['tools/build.mjs'], { cwd: ROOT, stdio: 'inherit' });
+  // build.mjs deletes scripts/ before rewriting it; the test suite packages in parallel with tests that run the bundle
+  // (tools/hook-artifact.test.mjs failed with MODULE_NOT_FOUND in every full run), so the test packages a bundle `npm run build` made.
+  if (!process.argv.includes('--prebuilt')) execFileSync('node', ['tools/build.mjs'], { cwd: ROOT, stdio: 'inherit' });
 
   const version = await canonicalVersion();
   const candidateDir = path.join(DIST, `ambicode-${version}`);

@@ -10,14 +10,15 @@ import { openRepository } from '#platform/git/open';
 import { mrUrlIn, parseMrUrl } from '#platform/gitlab/glab';
 import { standaloneReviewName } from '#modules/review/bundle/review-name';
 import { AmbicodeError, isAmbicodeError } from '#util/errors';
-import { markHeadless, markStepDelivered, sessionRoutes } from '../session/active-route.ts';
+import { isStale, markHeadless, markStepDelivered, sessionRoutes } from '../session/active-route.ts';
 import { matchOption } from '../gates/gates.ts';
 import { exitRoute, recordFlagAnswer, recordHookAnswer, unknownGate } from '../gates/answers.ts';
 import { commandContext, entriesOf, readEntries, routeNotOpen } from './context.ts';
-import { canonicalArgs, parseAnswerFlag } from '../definition/flags.ts';
+import { canonicalArgs } from '../definition/flags.ts';
 import { buildChain, exitOf, foldRoute, liveHeads, producesOf, windowOf } from './fold.ts';
 import { taskForEmptyStart } from './empty-start.ts';
 import { stopHook } from './stop.ts';
+import { subagentStopHook } from './subagent-stop.ts';
 import { EXPLICIT, createExecutor, isClosing } from './execute.ts';
 import { append, chainOf, closeRoute, latestPrint } from './run-context.ts';
 import type { Runtime } from '#types/composition';
@@ -73,7 +74,6 @@ export function createEngine(deps: EngineDeps): Engine {
       written,
       notes: [],
       exited: null,
-      restart: false,
     };
   }
 
@@ -94,26 +94,6 @@ export function createEngine(deps: EngineDeps): Engine {
   /** One live route per task: whatever stands is ended before another begins, whichever session started it. */
   async function interrupt(dir: TaskDir, ledger: LockedLedger, entries: readonly LedgerEntry[]): Promise<void> {
     for (const head of liveHeads(entries)) await closeRoute(runtime, routes, dir, ledger, { route: head.id, reason: 'interrupted', detail: 'a new route started' });
-  }
-
-  /** The same launch again on the same task: it names no iteration, so the new route picks the next one itself. */
-  function restartOf(run: Run): StartInput {
-    const args = run.head['args'] as RouteArgs;
-    return {
-      skill: run.def.skill,
-      task: run.task,
-      text: args.text,
-      requirements: args.requirements,
-      headless: args.headless,
-      answers: args.answers.map(parseAnswerFlag),
-      cwd: run.runtime.cwd,
-      session: run.session,
-      channel: run.head['channel'] as StartInput['channel'],
-      ...(args.project === null ? {} : { project: args.project }),
-      ...(args.plan === null ? {} : { plan: args.plan }),
-      ...(args.target === undefined ? {} : { target: args.target }),
-      ...scratchOf(run.head, undefined),
-    };
   }
 
   // ---------------------------------------------------------------- start
@@ -139,6 +119,9 @@ export function createEngine(deps: EngineDeps): Engine {
     if (input.target !== undefined && def.skill !== 'review') {
       const field = input.target.mr !== null ? '--mr' : input.target.base !== null ? '--base' : '--branch';
       throw new AmbicodeError('bad-argument', `${field} names a review target; route ${def.skill} takes none.`, { field });
+    }
+    if (input.noReview === true && def.skill !== 'task') {
+      throw new AmbicodeError('bad-argument', `--no-review skips the review of the task route; route ${def.skill} has none to skip.`, { field: 'no-review' });
     }
     const answers = input.answers ?? [];
     validateAnswers(def, answers);
@@ -167,12 +150,13 @@ export function createEngine(deps: EngineDeps): Engine {
       plan: input.plan ?? null,
       answers,
       headless,
+      ...(input.noReview === true ? { noReview: true } : {}),
       ...(target === undefined ? {} : { target }),
       hasRequirement: hasRequirement({ text, requirements: input.requirements, headless }, { mcpServer: requirementsServer(config.requirements.mcps) }),
     });
     const delivery: DeliveryChannel = input.channel === 'hook' ? 'hook' : 'cli';
 
-    const result = await withLedgerLock(rt.fs, dir.root, now, input.session, async (ledger): Promise<{ message: StepMessage; run: Run; part: Part }> => {
+    const result = await withLedgerLock(rt.fs, dir.root, now, async (ledger): Promise<{ message: StepMessage; run: Run; part: Part }> => {
       const entries = entriesOf(slug, await ledger.read());
       await interrupt(dir, ledger, entries);
 
@@ -180,6 +164,7 @@ export function createEngine(deps: EngineDeps): Engine {
         kind: 'route',
         skill: def.skill,
         args: inputArgs,
+        captured: entries.filter((entry) => entry.kind === 'requirement').map((entry) => String(entry['key'])),
         mode: headless ? 'headless' : 'interactive',
         channel: input.channel,
         trusted,
@@ -203,21 +188,29 @@ export function createEngine(deps: EngineDeps): Engine {
       return { message: messageOf(active, part), run: active, part };
     }, { creates: true });
     await settle(result.run, result.part);
-    for (const other of (await sessionRoutes(rt.fs, dir.repositoryRoot, input.session)).filter((route) => route.live && route.task !== slug)) {
-      const otherDir = taskDirFor(dir.repositoryRoot, other.task, '.', dirKindFor(other.skill));
-      await withLedgerLock(rt.fs, otherDir.root, now, input.session, async (ledger) => {
-        const read = await ledger.read();
-        if (read.state === 'ok') await interrupt(otherDir, ledger, read.entries);
-      });
+    // Only a route the user typed replaces the session's others. A CLI start is what each parallel subagent of one session does,
+    // and ending its siblings (or waiting on a lock they hold through a slow step) made 4 of 5 parallel reviews fail ledger-busy.
+    // A sibling idle past the stale bound is abandoned, not parallel: any start closes it, so dead routes do not pile up.
+    {
+      for (const other of (await sessionRoutes(rt.fs, dir.repositoryRoot, input.session)).filter((route) => route.live && route.task !== slug && (delivery === 'hook' || isStale(route, now())))) {
+        const otherDir = taskDirFor(dir.repositoryRoot, other.task, '.', dirKindFor(other.skill));
+        await withLedgerLock(rt.fs, otherDir.root, now, async (ledger) => {
+          const read = await ledger.read();
+          if (read.state === 'ok') await interrupt(otherDir, ledger, read.entries);
+        }).catch((error: unknown) => {
+          // A route whose ledger is locked is being driven right now: it is not abandoned.
+          if (!(error instanceof AmbicodeError && error.code === 'ledger-busy')) throw error;
+        });
+      }
     }
-    return result.run.restart ? start(restartOf(result.run)) : result.message;
+    return result.message;
   }
 
   // ---------------------------------------------------------------- advance
 
   async function advance(input: AdvanceInput): Promise<StepMessage> {
     const dir = await resolveTaskDir(runtime, input.task);
-    const result = await withLedgerLock(runtime.fs, dir.root, now, runtime.ids.writerId(), async (ledger) => {
+    const result = await withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
       const entries = entriesOf(input.task, await ledger.read());
       const head = liveHeads(entries).at(-1);
       const def = head === undefined ? null : routes.route(String(head['skill']));
@@ -244,12 +237,12 @@ export function createEngine(deps: EngineDeps): Engine {
       return { run, message: messageOf(run, part), part };
     });
     await settle(result.run, result.part);
-    return result.run.restart ? start(restartOf(result.run)) : result.message;
+    return result.message;
   }
 
   async function deliver(task: string, scratchpadDir?: string): Promise<StepMessage | null> {
     const dir = await resolveTaskDir(runtime, task);
-    return withLedgerLock(runtime.fs, dir.root, now, runtime.ids.writerId(), async (ledger) => {
+    return withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
       const entries = entriesOf(task, await ledger.read());
       const head = liveHeads(entries).at(-1);
       const def = head === undefined ? null : routes.route(String(head['skill']));
@@ -261,7 +254,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
   async function stop(task: string, reason: Exit, detail: string | undefined, scratchpadDir?: string): Promise<void> {
     const dir = await resolveTaskDir(runtime, task);
-    const head = await withLedgerLock(runtime.fs, dir.root, now, runtime.ids.writerId(), async (ledger) => {
+    const head = await withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
       const route = liveHeads(entriesOf(task, await ledger.read())).at(-1);
       if (route === undefined) throw routeNotOpen(task);
       await closeRoute(runtime, routes, dir, ledger, { route: route.id, reason, ...(detail === undefined ? {} : { detail }) });
@@ -272,7 +265,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
   async function closeFinal(task: string, routeId: string, scratchpadDir?: string): Promise<boolean> {
     const dir = await resolveTaskDir(runtime, task);
-    return withLedgerLock(runtime.fs, dir.root, now, routeId, async (ledger) => {
+    return withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
       const entries = entriesOf(task, await ledger.read());
       const head = liveHeads(entries).find((entry) => entry.id === routeId);
       const def = head === undefined ? null : routes.route(String(head['skill']));
@@ -297,7 +290,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
   /** What `note save --kind investigation` then its command tail do, for a final message the Stop hook was handed. */
   async function answerNote(task: string, session: string, routeId: string, body: string, scratchpadDir?: string): Promise<StepMessage> {
-    await saveNote({ runtime, session, context }, { task, kind: 'investigation', body, from: null, route: routeId });
+    await saveNote({ runtime, session, context }, { task, kind: 'investigation', body, route: routeId });
     return advance({ task, cause: 'note save', ...(scratchpadDir === undefined ? {} : { scratchpadDir }) });
   }
 
@@ -308,6 +301,7 @@ export function createEngine(deps: EngineDeps): Engine {
     advance: (input) => inside.run(true, () => advance(input)),
     deliver: (task, scratchpadDir) => inside.run(true, () => deliver(task, scratchpadDir)),
     stopHook: (input, found) => inside.run(true, () => stopHook(stopPorts, input, found)),
+    subagentStopHook: (input, found) => inside.run(true, () => subagentStopHook({ runtime, routes }, input, found)),
     stop: (task, reason, detail, scratchpadDir) => inside.run(true, () => stop(task, reason, detail, scratchpadDir)),
     command: (spec, request, body) => runCommand({ runtime, routes }, spec, request, body),
   };

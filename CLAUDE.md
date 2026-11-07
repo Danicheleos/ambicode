@@ -1,12 +1,9 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 # Working style
 
-Claude Code loads this file automatically from the repository root. It is
-repository-agnostic apart from the last section, so copying it to another
-project's root is the whole installation.
+Claude Code loads this file from the repository root. Only the last section is
+repository-specific, so copying the file elsewhere is the whole installation.
 
 The rule that does the most work is the first one, because it is checkable.
 "Be rigorous" changes nothing; "produce a number before you claim it" does. If
@@ -51,8 +48,9 @@ don't assert** and **Before anything destructive**.
   information: the user is deciding what to spend next.
 - When evidence kills a task you were asked to do, drop it and name the
   evidence. Do not do it anyway to look thorough.
-- Make routine judgment calls yourself. Ask only when different answers lead to
-  materially different work.
+- Make routine judgment calls yourself, except where the user or a project rule
+  requires agreement first. Ask only when different answers lead to materially
+  different work.
 
 ## Before anything destructive
 
@@ -93,11 +91,17 @@ don't assert** and **Before anything destructive**.
   lint rule fails because of your change, assume the rule is right and the
   change is wrong until you have shown otherwise. Cut your own additions before
   raising a limit — and if you do raise one, say so explicitly rather than
-  letting it pass unremarked.
+  letting it pass unremarked. Removing a check, gate or cap meets the same bar
+  as adding one: only when the task orders it, together with the tests that
+  only pin it, each named in the report.
+- After a behaviour change, grep every text stating it (skills, routes, agents,
+  prompts, hooks, docs, tests); update it in the same change or report the gap.
+- When a size cap forces a cut, report every sentence removed.
 - New behaviour ships with its test in the same change, and a bug fix ships
   with the reproduction that was failing before it.
-- Typecheck after every structural edit; run the full suite before saying done.
-  Do not report a change as working on the strength of the edit succeeding.
+- Typecheck after every structural edit; run targeted tests per change and the
+  full suite (`npm run verify`) before hand-off. Do not report a change as
+  working on the strength of the edit succeeding.
 
 ## Editing mechanics
 
@@ -111,9 +115,10 @@ don't assert** and **Before anything destructive**.
 
 ## In code you write
 
-- Comments record why, with the evidence: the measurement, the real failure
-  they prevent, the alternative that was tried and rejected. Not what the line
-  does.
+- Comment only unobvious behaviour, in at most 3 lines: why, with the evidence
+  (the measurement, the real failure it prevents, the rejected alternative).
+  Not what the line does, no history or iteration ids; one short provenance
+  line is allowed.
 - A constant carries the provenance of its number — why 6 and not 20, what went
   wrong at the previous value.
 - Match the surrounding code's comment density, naming and idiom.
@@ -136,8 +141,9 @@ makes measurement cheap in that project.
   24 runs the `.ts` sources directly; there is no compile step for tests.
 - `npm run test:unit` runs every test: `src/`, `tools/`, `fixtures/` and
   `evals/scripts/`. `npm run typecheck` is `tsc --noEmit`.
-- `test:unit` takes about 110s alone and longer beside other agents, past the
-  default 120s Bash timeout. Run it, and `verify`, in the foreground with
+- `test:unit` takes about 70s alone (68s measured) and longer beside
+  other agents; `verify` adds build and plugin validation, so both can pass the
+  default 120s Bash timeout. Run them in the foreground with
   `timeout: 600000`. Never poll a backgrounded run with Monitor or sleep
   timers: each timer that fires after your hand-back re-opens your run.
 - `npm run build` validates the route files, then esbuild bundles
@@ -149,9 +155,10 @@ makes measurement cheap in that project.
   `tools/sync-plugin-version.mjs` to keep `.claude-plugin/plugin.json` in step.
 - `npm run evals` (plugin arm) and `npm run evals:bare` (no plugin, the
   baseline) cost money and run the bundle, not `src/`. Build first. Defaults:
-  Sonnet 5.5, effort low, 1 run. Cases are generated from
-  `evals/scripts/cases.mjs` (`npm run evals:generate`); results are written to
-  `evals/cases/results/`. `evals/README.md` explains the arms.
+  Sonnet 5.5, effort low, 1 run. The live cases are suite-real
+  (`evals/scripts/real-cases.mjs`); the older suites are archived outside the
+  repository. Never run `npm run evals:generate`: it renders the archived
+  suites. `evals/README.md` explains the arms.
 
 CI (`.github/workflows/verify.yml`) runs `npm run verify` on Linux, macOS and
 native Windows `cmd`, plus an LF line-endings check. Paths, separators and
@@ -177,7 +184,7 @@ All of their behaviour lives in a single bundled CLI:
   `routes/<skill>/<step>.md`) and `human` (a gate from `routes/gates.yaml`).
   `routes/README.md` is the full spec of the route language. The build rejects
   a bad route with `route-invalid: …`.
-- Each step appends to `.ambicode/task/<task>/ledger.jsonl` in the target
+- Each step appends to `.ambicode/tasks/<task>/ledger.jsonl` in the target
   repository, and the route's position is folded from that ledger
   (`src/harness/engine/fold.ts`). The ledger is the state; nothing else
   persists between steps.
@@ -204,5 +211,5 @@ types, util  <  platform  <  modules  <  harness  <  skills  <  composition  <  
   extensions. `tsconfig` sets `erasableSyntaxOnly`, so enums, namespaces and
   constructor parameter properties are not allowed.
 
-Design documents and migration plans live under `gym/planing/`. User-facing
+Design documents and migration plans live under `archive/gym/planing/`. User-facing
 docs are in `docs/`: installation, review, policy authoring, release checklist.

@@ -25,6 +25,8 @@ const EXCLUDED_PATH_GLOBS = [
   '**/vendor/**',
   '**/.ambicode/reviews/**',
   '**/.ambicode/tasks/**',
+  // The search index holds every folder's words: listed as a file, it would match every term of every search.
+  '**/.ambicode/context/search/**',
 ];
 
 /**
@@ -32,7 +34,7 @@ const EXCLUDED_PATH_GLOBS = [
  * code. A file must say it is a test in its own name, or sit in a directory whose name
  * is a test convention and nothing else. Off by default: a local review sees its tests.
  */
-const TEST_PATH_PATTERNS: readonly RegExp[] = [
+export const TEST_PATH_PATTERNS: readonly RegExp[] = [
   /(^|\/)[^/]+\.(spec|test|cy)\.[^/]+$/,
   /(^|\/)[^/]+_(test|spec)\.[^/]+$/,
   /(^|\/)test_[^/]+\.py$/,

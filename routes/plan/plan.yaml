@@ -4,33 +4,32 @@ needsRequest: true
 steps:
   - id: fetch
     actor: model
-    when: args.hasRequirement
+    when: requirements.missing                    # a ticket is fetched once per task: skipped when every asked key is already captured
     instruction: file:routes/investigate/fetch.md
   - id: ground
     actor: code
-    run: [requirements.normalize, "search.map(context)", "policy.stage(before-work)", context.list]
+    run: [requirements.normalize, search.map(prompt), "policy.stage(before-work)", context.list(docs)]
     produces: [envelope, map, policy]
-  - id: design
+  - id: draft
     actor: model
-    instruction: file:routes/plan/design.md
-    payload: [map, "policy:before-work", context.list]
+    instruction: file:routes/plan/draft.md
+    payload: ["file:envelope", map, "file:policy:before-work", context.list]
   - id: plan-check
     actor: code
-    run: ["script(plan-check, resolve)", "evidence.notes.save(plan-draft, from: steps/plan-body.md)", "script(plan-check)"]
-    produces: ["note{plan-draft}", worker]
-    onFail: record                                # a failed anchor is shown at plan-accept and listed as not verified; only a human Revise returns to design
+    run: ["script(plan-check, resolve)", "script(plan-check)"]
+    produces: [worker]
+    onFail: record                               # one attempt: a failed check is a Not verified line shown at plan-accept; only the human Revise goes back to draft
   - id: plan-accept
     actor: human
     gate:
       question: "Accept this plan?"
-      object: "note{plan-draft}"                  # the latest draft in plan-check's window; the answer carries its hash
       options: [Accept, Revise, Reject]
       acting: [Accept, Revise]                    # 01-contracts §5; a revision too needs the user's own answer
-      default: Reject                             # non-acting: the draft stays a draft
-      onAnswer: { Revise: revise design }         # a human cycle: resets the design repeats
+      default: Reject                             # non-acting: plan.md stays status: draft. No object: Accept takes the file as it is, user edits included
+      onAnswer: { Revise: revise draft }         # a human cycle: back to draft
   - id: promote
     actor: code
     when: gate.plan-accept.is(Accept)             # the latest answer in this step's window
-    run: evidence.notes.promote                   # the bound predicate of v6/13 §3
-    onFail: revise plan-accept                    # plan-not-accepted {object-changed}: re-print the gate for the current draft
-    produces: ["note{plan}"]                      # a note{plan-draft} does not satisfy it
+    run: ["script(plan-check, accept)", evidence.plan.accept]  # re-checks the file as it is now; bad anchors stay a count on the accepted note, never a loop back to the gate
+    onFail: revise plan-accept                    # plan-not-accepted: re-print the gate
+    produces: ["note{plan}"]

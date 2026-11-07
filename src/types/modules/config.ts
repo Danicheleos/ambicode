@@ -17,11 +17,11 @@ const Limit = PositiveInt.nullable();
 const Effort = z.enum(['low', 'medium', 'high']);
 const Run = { model: Name, effort: Effort, timeoutMinutes: PositiveInt };
 
-/** `file` runs one file: it must say where the file goes. `null` is an intentionally missing form. */
-const CheckSpec = z.strictObject({
+/** `file` runs one file: it must say where the file goes. `null` is an intentionally missing form; a bare `null` check is both forms unknown (7 of 10 init runs wrote it), so consumers only ever see the object. */
+const CheckSpec = z.preprocess((v) => (v === null ? { all: null, file: null } : v), z.strictObject({
   all: z.string().min(1).nullable(),
   file: z.string().min(1).refine((v) => v.includes('{file}'), { error: 'must contain {file}' }).nullable(),
-});
+}));
 type CheckSpec = z.infer<typeof CheckSpec>;
 
 export const ProjectConfig = z.strictObject({
@@ -49,7 +49,7 @@ export const AmbicodeConfig = z.strictObject({
   id: Name,
   /** Absent means "no baseline recorded"; branch review then needs --base. */
   baseline: z.string().min(1).optional(),
-  context: z.strictObject({ maxTotalTokens: PositiveInt, maxFileTokens: PositiveInt, maxIndexTokens: PositiveInt }),
+  context: z.strictObject({ maxTotalTokens: PositiveInt }),
   skills: z.strictObject({
     init: z.strictObject({
       ...Run,
@@ -61,6 +61,8 @@ export const AmbicodeConfig = z.strictObject({
       maxChangedFiles: Limit,
       maxChangedLines: Limit,
       maxContextBytes: Limit,
+      /** The review page binds this port on 127.0.0.1 (an ssh forward needs a fixed one); null picks a free port. */
+      pagePort: z.number().int().min(1).max(65535).nullable().default(null),
       /**
        * The only way past the per-file snapshot ceiling, which no limit raises: one
        * large generated file would otherwise block the whole change. `--exclude` adds to it.

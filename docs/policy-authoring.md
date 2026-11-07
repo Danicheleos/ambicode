@@ -86,9 +86,10 @@ list an activity its pack does not carry, and the pack-level globs decide whethe
 the pack applies to a file at all. The shipped
 `common-design` uses this: the pack carries `[review, task, plan]`, and a rule such
 as `need` narrows to `[plan, review]`, so each stage carries only its own. When a
-stage knows the files at hand (the task's touched files, else the search map's top
-candidates), a pack whose `appliesTo` matches none of them is left out; with no
-known file nothing is filtered.
+stage knows the files at hand (the task's touched files, or the pinned review's files
+for the review brief), a pack whose `appliesTo` matches none of them is left out; with no
+known file nothing is filtered, so the task and plan stages before any edit carry every
+pack of their activity.
 
 ## One rule, one place
 
@@ -96,6 +97,20 @@ Every rule is a pack rule. There is no rule list in `config.yaml`; a config that
 has one is refused. Rules that init drafts go through `/ambicode:rules`, and
 `policy check --drafts` rejects a draft rule whose `id` or instruction (case,
 spacing and final punctuation ignored) equals a rule already in force.
+
+## Where a rule applies
+
+Choose a rule's `activities` by what it decides. A rule about where code goes or who owns it
+(layers, boundaries, reuse, state ownership) shapes the plan before any code exists, so it carries
+`plan` with `task` and `review`. A rule about how code is written (naming, style, error text)
+carries `task` and `review`; a plan has no code to apply it to.
+
+A pack's `appliesTo` says which files the pack concerns, and its `activities` which stages
+carry it; a rule narrows only by its own `activities`. Every rule of a pack applies to every
+file the pack matches, so `appliesTo` is the project or language scope and one concern per pack
+is the way to scope narrower. With touched files known, a pack whose `appliesTo` matches none of
+them is left out; with none known every pack of the activity contributes. The plan route has no
+touched files before the draft, so it gets every pack of the plan activity, whole.
 
 ## Choosing built-in packs
 
@@ -112,8 +127,7 @@ The copy is yours to edit. A later run never overwrites an existing copy; when t
 built-in's `source.externalVersion` differs from the copy's it prints
 `builtin/<id> is <new>, your copy is <old>` and leaves the merge to you. A
 `packs: [builtin/<id>]` reference still loads, and next to a copy of the same pack
-the copy wins. `.ambicode/` is gitignored by init, so copies are per-user unless
-the team un-ignores `.ambicode/policies/`.
+the copy wins. `.ambicode/` is gitignored by init, so copies are per-user.
 
 ## Checks run unless a pack narrows them
 

@@ -43,6 +43,14 @@ gym/planing/abstract
 gym/planing/new-architecture/implementation-reports
 gym/planing/new-architecture/cutting-down
 
-/evals/cases/navigator/
-/evals/bare/navigator/
-.plugin-master/exports/
+/bench/map/
+/evals/cases/downstream/
+/evals/bare/downstream/
+/evals/local/
+/evals/cases/task-real/
+/evals/bare/task-real/
+/evals/cases/suite-real/
+/evals/bare/suite-real/
+/evals/cases/task-chain/
+/evals/bare/task-chain/
+.plugin-master

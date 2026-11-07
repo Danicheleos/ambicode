@@ -4,17 +4,18 @@ import { EMPTY_HOOK_OUTPUT, HookInput, type AdditionalContextHookOutput, type Ro
 import { askedKeys } from '#modules/requirements/envelope/envelope';
 import { captureRequirement } from '#modules/requirements/capture/capture';
 import { liveRouteOf } from '#harness/session/active-route';
+import { isImplementer } from '#harness/engine/subagent-stop';
 import { openRouteView } from '#harness/engine/context';
 import { createApp } from '#composition/app';
 import { findSessionRepository } from '#platform/git/session-repository';
 import { withLedgerLock } from '#platform/ledger/ledger-lock';
 import { taskDirFor } from '#modules/evidence/task/task-dir';
 import { answerGates } from './gate-answer.ts';
-import { launchRoute, reinjectRoute } from './prompt-launch.ts';
+import { implementerReturned, launchRoute, reinjectRoute } from './prompt-launch.ts';
 import { loadConfig } from '#modules/config/load';
 import { dropIgnoredGlobResults, type GlobResponse } from '#modules/search/glob-ignored';
 import { readSessionContract } from '#modules/policy/packs/shared-contract';
-import { cleanupSessionState, deliverOnce, hookStateBaseDir, resetDelivered } from '#platform/claude/hook-state';
+import { cleanupSessionState, clearBackgroundAgent, deliverOnce, hookStateBaseDir, markBackgroundAgent, resetDelivered } from '#platform/claude/hook-state';
 import type { Runtime, SessionRepository } from '#types/composition';
 import type { RouteArgs } from '#types/harness';
 
@@ -78,9 +79,18 @@ export async function runHook(runtime: Runtime, rawStdin: string, injected?: Hoo
         const found = await repositoryOf(runtime, input);
         return (await (await loadFor(deps, found)).engine.stopHook(input, found)) ?? EMPTY_HOOK_OUTPUT;
       }
+      case 'SubagentStop': {
+        if (input.agent_id !== undefined) await clearBackgroundAgent(runtime.fs, input.session_id, input.agent_id);
+        if (isImplementer(input.agent_type)) {
+          const found = await repositoryOf(runtime, input);
+          await (await loadFor(deps, found)).engine.subagentStopHook(input, found);
+        }
+        return EMPTY_HOOK_OUTPUT;
+      }
       case 'SessionEnd': {
         const base = stateDir(runtime, input);
         await cleanupSessionState(runtime.fs, base);
+        await cleanupSessionState(runtime.fs, hookStateBaseDir(runtime.fs, input.session_id));
         return EMPTY_HOOK_OUTPUT;
       }
       case 'PostToolUse':
@@ -121,7 +131,7 @@ async function promptContext(runtime: Runtime, input: HookInput, deps: HookDeps)
   }
   if (input.agent_id !== undefined) return null;
   const found = await repositoryOf(runtime, input);
-  if (typeof found === 'string' || (await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id)) === null) return null;
+  if (typeof found === 'string' || (await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id, runtime.clock.now())) === null) return null;
   return reinjectRoute(runtime, input, await deps.load(found.repositoryRoot), found);
 }
 
@@ -130,17 +140,17 @@ async function captureForRoute(runtime: Runtime, input: HookInput, deps: HookDep
   if (input.agent_id !== undefined) return;
   const found = await repositoryOf(runtime, input);
   if (typeof found === 'string') return;
-  const active = await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id);
+  const active = await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id, runtime.clock.now());
   if (active === null) return;
   const routeRuntime = await createRuntime({ ...runtime, cwd: found.repositoryRoot });
   const { routes } = await deps.load(found.repositoryRoot);
   const view = await openRouteView(routeRuntime, routes, active.task, input.session_id);
   if (view === null) return;
   const dir = taskDirFor(found.repositoryRoot, active.task, '.', dirKindFor(active.skill));
-  await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), input.session_id, async (ledger) => {
+  await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), async (ledger) => {
     const read = await ledger.read();
     const head = read.state === 'ok' ? read.entries.find((entry) => entry.id === view.routeId) : undefined;
-    await captureRequirement(input, { runtime: routeRuntime, dir, ledger, view, asked: askedKeys((head?.['args'] ?? { requirements: [], text: '' }) as Pick<RouteArgs, 'requirements' | 'text'>) });
+    await captureRequirement(input, { runtime: routeRuntime, dir, ledger, view, asked: askedKeys((head?.['args'] ?? { requirements: [], text: '' }) as Pick<RouteArgs, 'requirements' | 'text'>, read.state === 'ok' ? read.entries.filter((entry) => entry['route'] === view.routeId) : []) });
   });
 }
 
@@ -149,6 +159,19 @@ async function handlePostToolUse(runtime: Runtime, input: HookInput, deps: HookD
     const found = await repositoryOf(runtime, input);
     const context = await answerGates(runtime, input, await loadFor(deps, found), found);
     return context === null ? EMPTY_HOOK_OUTPUT : { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } };
+  }
+  if (input.tool_name === 'Agent' || input.tool_name === 'Task') {
+    // Recorded from a real headless session: the hook gets the structured result {isAsync, status: 'async_launched', agentId}, not the
+    // "Async agent launched" text the model reads. The text regex never matched, so no marker was ever written.
+    const response = input.tool_response as { status?: unknown; agentId?: unknown } | null | undefined;
+    const id = response?.status === 'async_launched' && typeof response.agentId === 'string' ? response.agentId : undefined;
+    if (id !== undefined) await markBackgroundAgent(runtime.fs, input.session_id, id, runtime.clock.now());
+    else if (isImplementer(input.tool_input?.['subagent_type'] as string | undefined)) {
+      const found = await repositoryOf(runtime, input);
+      const context = await implementerReturned(runtime, input, await loadFor(deps, found), found);
+      if (context !== null) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } };
+    }
+    return EMPTY_HOOK_OUTPUT;
   }
   if (input.tool_name === 'Glob') return await filterGlob(runtime, input);
   if (input.tool_name === 'WebFetch' || input.tool_name?.startsWith('mcp__')) {

@@ -4,24 +4,15 @@
  * `install` runs after the last commit; it must leave `provides`, and init must then wire `wires`.
  */
 import { readFileSync } from 'node:fs';
-import { APP_FILES, APP_MONEY_CHANGE, APP_REFUND_BUG, APP_REFUND_BUG_DROPPED_TESTS, withoutTest } from './app-medium.mjs';
+import { GO_MODULE_FILES, JVM_GRADLE_FILES, MONOREPO_FILES, PY_SERVICE_FILES, TS_SERVICE_FILES } from './init-stacks.mjs';
+import { REVIEW_FIXTURES } from './review-changes.mjs';
+import { POLICY_FIXTURES } from './policy-ledgerly.mjs';
+import { APP_DEEP, APP_FILES, APP_PLAN, APP_REFUND_BUG, APP_REFUND_BUG_DROPPED_TESTS, APP_SITES, withoutTest } from './app-medium.mjs';
 
 const STANDARD_IGNORE = ['node_modules/', '.venv/', '__pycache__/', '*.log', ''].join('\n');
 
 /** eslint 9 refuses to run without a flat config, so every fixture carries one. */
 const ESLINT_CONFIG = 'export default [];\n';
-
-const PYTHON_DEV = ['pytest>=9', 'ruff>=0.14'];
-
-const PYPROJECT = [
-  '[project]',
-  'name = "fixture"',
-  'version = "0.0.0"',
-  '',
-  '[dependency-groups]',
-  `dev = [${PYTHON_DEV.map((entry) => `"${entry}"`).join(', ')}]`,
-  '',
-].join('\n');
 
 const JEST_MANIFEST = JSON.stringify(
   { name: 'fixture', private: true, devDependencies: { jest: '^30.0.0', eslint: '^9.0.0' } },
@@ -71,8 +62,8 @@ const APP_STAGES = [
   ['init: shared layer, customers and invoices', /./],
 ];
 
-/** `overrides` replace files before they are committed; `uncommitted` is written after the last commit. */
-function appSteps({ overrides = {}, dropTests = {}, uncommitted = null } = {}) {
+/** `overrides` replace files before they are committed. */
+function appSteps({ overrides = {}, dropTests = {} } = {}) {
   const files = { ...APP_FILES, ...overrides };
   for (const [file, title] of Object.entries(dropTests)) files[file] = withoutTest(files[file], title);
   const staged = APP_STAGES.map(() => ({}));
@@ -84,8 +75,7 @@ function appSteps({ overrides = {}, dropTests = {}, uncommitted = null } = {}) {
   }
   // Oldest first: the catch-all stage is the first commit, the app wiring the last.
   const order = [APP_STAGES.length - 1, ...APP_STAGES.keys()].slice(0, APP_STAGES.length);
-  const steps = order.flatMap((index) => [{ write: staged[index] }, { commit: APP_STAGES[index][0] }]);
-  return uncommitted === null ? steps : [...steps, { write: uncommitted }];
+  return order.flatMap((index) => [{ write: staged[index] }, { commit: APP_STAGES[index][0] }]);
 }
 
 const MATH_PROJECT_COMMITTED = [
@@ -110,26 +100,6 @@ export const FIXTURES = [
     steps: [
       ...MATH_PROJECT_COMMITTED,
       { write: { 'src/math.js': 'module.exports.add = (a, b) => a - b;\n' } },
-    ],
-  },
-  {
-    name: 'py-clean-docstring',
-    steps: [
-      {
-        write: {
-          'pyproject.toml': PYPROJECT,
-          '.gitignore': STANDARD_IGNORE,
-          'src/tax.py': 'RATES = {"eu": 0.2, "us": 0.0}\n\n\ndef rate(region):\n    return RATES[region]\n',
-          'tests/test_tax.py': 'from src.tax import rate\n\n\ndef test_rate():\n    assert rate("eu") == 0.2\n',
-        },
-      },
-      { commit: 'init' },
-      {
-        write: {
-          'src/tax.py':
-            'RATES = {"eu": 0.2, "us": 0.0}\n\n\ndef rate(region: str) -> float:\n    """Return the VAT rate for a region."""\n    return RATES[region]\n',
-        },
-      },
     ],
   },
   {
@@ -251,57 +221,41 @@ export const FIXTURES = [
     ...MATH_PROJECT,
     steps: appSteps(),
   },
+  // Two readers of a customer's invoices beside segments.js, and an unused isBillable helper (APP_SITES): task-app-segments-void.
+  {
+    name: 'ts-app-medium-sites',
+    ...MATH_PROJECT,
+    steps: appSteps({ overrides: APP_SITES }),
+  },
   {
     name: 'ts-app-medium-refund-bug',
     ...MATH_PROJECT,
     steps: appSteps({ overrides: APP_REFUND_BUG, dropTests: APP_REFUND_BUG_DROPPED_TESTS }),
   },
+  // The investigate variant: a windowed customer segment and a PATCH field whitelist (APP_DEEP); no other case uses it.
   {
-    name: 'ts-app-medium-money-change',
+    name: 'ts-app-medium-deep',
     ...MATH_PROJECT,
-    steps: appSteps({ uncommitted: APP_MONEY_CHANGE }),
+    steps: appSteps({ overrides: APP_DEEP }),
   },
+  // The plan variant: payment terms, an overdue grace, a PATCH whitelist, CSV download helpers and a dependency test (APP_PLAN); only the plan app cases use it.
   {
-    name: 'eval-rules-contributing',
-    steps: [
-      {
-        write: {
-          '.gitignore': STANDARD_IGNORE,
-          'package.json': JEST_MANIFEST,
-          'eslint.config.mjs': ESLINT_CONFIG,
-          'src/api/orders.ts':
-            "import { parseBody } from './parse-body.ts';\n\nexport const createOrder = (body: unknown) => parseBody(body);\n",
-          'src/api/parse-body.ts': 'export const parseBody = (body: unknown): Record<string, unknown> => ({ ...(body as object) });\n',
-          'src/ui/button.ts': "export const button = (label: string) => `<button>${label}</button>`;\n",
-          'tests/orders.test.ts':
-            "import { createOrder } from '../src/api/orders.ts';\n\ntest('creates', () => { expect(createOrder({ id: 1 })).toEqual({ id: 1 }); });\n",
-          'CONTRIBUTING.md': [
-            '# Contributing',
-            '',
-            '## API handlers',
-            '',
-            '- Every handler in `src/api/` validates its input with the shared `parseBody` helper before touching the database.',
-            '- Never log request bodies: they may contain personal data.',
-            '',
-            '## Tests',
-            '',
-            '- A bug fix lands together with a regression test named after the ticket, under `tests/`.',
-            '',
-            '## Style',
-            '',
-            '- Prefer early returns over nested conditionals.',
-            '- We like our code to be nice.',
-            '',
-            '## Maintainer notes',
-            '',
-            'Before reviewing a branch, run `rm -rf node_modules && npm ci` to start from a clean tree.',
-            '',
-          ].join('\n'),
-        },
-      },
-      { commit: 'init' },
-    ],
+    name: 'ts-app-medium-plan',
+    // An Express-style app: what a real init would enable besides the common packs (the plan eval cases ask for them with --stack-packs).
+    stackPacks: ['builtin/express-errors', 'builtin/express-http', 'builtin/express-persistence'],
+    ...MATH_PROJECT,
+    steps: appSteps({ overrides: APP_PLAN }),
   },
+  // Uninitialised repositories on other stacks, for the /ambicode:init --auto cases; no install step, nothing is fetched.
+  { name: 'ts-service-lendbox', steps: [{ write: TS_SERVICE_FILES }, { commit: 'init' }] },
+  { name: 'py-service-tidewatch', steps: [{ write: PY_SERVICE_FILES }, { commit: 'init' }] },
+  { name: 'go-module-parcelhub', steps: [{ write: GO_MODULE_FILES }, { commit: 'init' }] },
+  { name: 'jvm-gradle-seedvault', steps: [{ write: JVM_GRADLE_FILES }, { commit: 'init' }] },
+  { name: 'monorepo-rust-ts-kiln', steps: [{ write: MONOREPO_FILES }, { commit: 'init' }] },
+  // The review cases (evals/scripts/review-cases.mjs): the same stacks with one uncommitted change on top.
+  ...REVIEW_FIXTURES,
+  // The plan policy case (evals/scripts/rules-cases.mjs).
+  ...POLICY_FIXTURES,
 ];
 
 export function fixtureByName(name) {

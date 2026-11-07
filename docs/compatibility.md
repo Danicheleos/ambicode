@@ -85,9 +85,9 @@ A merge request reaches a review through the `glab` CLI
 (`src/platform/gitlab/glab.ts`): the route's `mr-fetch` step runs
 `glab mr diff --raw` and `glab api projects/<project>/merge_requests/<iid>`
 and writes `reviews/mr-diff.patch` and `mr-diff.json` in the task directory.
-Publication is the `publish` gate followed by a code step that posts each
-selected finding with `glab api -X POST .../discussions`. Both fail with
-`mr-fetch-failed` / `mr-publish-failed` and glab's stderr.
+Publication happens only on the review page, which posts each selected finding
+with `glab api -X POST .../discussions`. The fetch fails with `mr-fetch-failed`
+and glab's stderr; a failed post is shown on the page.
 
 Not verified here: a live merge request end to end. The tests fake the process
 runner; the `glab` argument shapes come from `glab api --help`.
@@ -121,13 +121,13 @@ current transcript.
 
 ## Hooks
 
-The plugin ships one hook manifest, `hooks/hooks.json`, registering seven
-events with fourteen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
-`AskUserQuestion` and `Glob`), `PreToolUse` (all routed to
+The plugin ships one hook manifest, `hooks/hooks.json`, registering eight
+events with sixteen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
+`AskUserQuestion`, `Agent|Task` and `Glob`), `PreToolUse` (all routed to
 `${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs`: `Bash` with the `if` rows `git *`,
 `glab mr*`, `*.ambicode/*` and `*ambicode.mjs*`, then `Write|Edit|MultiEdit|NotebookEdit`),
 `SessionStart` (matcher `startup|resume|clear|fork`), `UserPromptSubmit`,
-`Stop`, `PostCompact` and `SessionEnd`. Every entry except `PreToolUse` runs in
+`SubagentStop`, `Stop`, `PostCompact` and `SessionEnd`. Every entry except `PreToolUse` runs in
 exec form through command `node` with arguments
 `${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs`, `hook`. This avoids shell parsing
 and works when the plugin path contains spaces or the host has no POSIX shell.
@@ -176,6 +176,13 @@ names are `PreToolUse`, `UserPromptSubmit`, `UserPromptExpansion`,
 `PostCompact` is a hard validation failure the user sees on every compaction,
 not a silent no-op. So `PostCompact` and `SessionStart` reset and return `{}`, and `UserPromptSubmit` delivers when the current epoch
 has not had it yet — which is what puts the contract back after a compaction.
+The same hook starts a route when the prompt is `/ambicode:<skill> …`
+(`src/hook/events/prompt-launch.ts`): the route's first step is returned as
+context, and for `investigate`, `plan` and `task` the steps that run
+`search.map` carry the search map. The map is therefore delivered by
+`UserPromptSubmit`, within `HOOK_LIMIT` (8,800 characters,
+`src/harness/engine/execute.ts`); only the map section is trimmed to fit. No
+agent builds it.
 The marker dedup means it is sent once per epoch, not once per prompt, but the
 hook process itself does start on every user message (~190ms on the reference
 machine). That cost buys the post-compaction redelivery; dropping the

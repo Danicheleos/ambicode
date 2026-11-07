@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { answerGates } from '#hook/events/gate-answer';
@@ -12,8 +12,12 @@ import { CONFIG } from '#testing/fixtures/route-fixture';
 import { REPO_ROOT } from '#testing/paths';
 import { SESSION_A, SESSION_B } from '#testing/fixtures/ids';
 
+/** Raised from 2000 to 2100 (2026-11-03, user-approved): plan/draft.md was 2057 then, 2099 now (String.length, 2026-11-07), with the Requirements section and the restored wording ("not answers", "the plan stays a draft", "do not retell the plan").
+ *  Earlier: raised from 1500 by the user on 2026-10-26, "for now". Applies to investigate/fetch.md and plan/draft.md. */
+const STEP_TEXT_MAX_CHARS = 2100;
+
 /** SHA-256 of routes/plan/plan.yaml. */
-const CONTRACT_SHA256 = 'cab63725701c297202b6c85ab84d68684f105fe1d28b79bc87c1633c7c590af5';
+const CONTRACT_SHA256 = '4d15c1cf8c3b41a1fc4d181a9a84bf3db764659d9d77b77b2d8712381b0243e4';
 const GOOD = '# Plan\n\n- *Changes*: `src/orders/limit.ts:1` `orderLimit`\n';
 const BAD = '# Plan\n\n- *Changes*: `src/orders/limit.ts:40` `orderLimit`\n';
 const PLATFORM = { askBinding: 'supported', answerContext: 'supported' } as const;
@@ -30,7 +34,7 @@ async function planCheck(plan: PlanFixture, body: string) {
   return plan.next();
 }
 
-/** Start: the merged design step is the point where the model designs and writes its body. */
+/** Start: the merged draft step is the point where the model designs and writes its body. */
 async function toDesign(plan: PlanFixture, input: Parameters<PlanFixture['start']>[0] = {}) {
   return plan.start(input);
 }
@@ -46,7 +50,7 @@ const hookAnswer = (plan: PlanFixture, question: string, label: string, options:
 });
 const hookDeps = (plan: PlanFixture) => ({ engine: plan.fx.engine, routes: plan.fx.routes });
 
-describe('06-R1/06-R2 the shipped plan route', () => {
+describe('06-R1/06-R2 the shipped plan route', { concurrency: 4 }, () => {
   it('06-R2: with a requirement, fetch is delivered first', async () => {
     const plan = await shipped();
     try {
@@ -62,39 +66,56 @@ describe('06-R1/06-R2 the shipped plan route', () => {
     assert.equal(createHash('sha256').update(text).digest('hex'), CONTRACT_SHA256);
     assert.deepEqual(YAML.parseDocument(text).errors, []);
     const route = YAML.parse(text) as { steps: { id: string; gate?: { acting?: string[] } }[] };
-    assert.deepEqual(route.steps.map((step) => step.id), ['fetch', 'ground', 'design', 'plan-check', 'plan-accept', 'promote']);
+    assert.deepEqual(route.steps.map((step) => step.id), ['fetch', 'ground', 'draft', 'plan-check', 'plan-accept', 'promote']);
     assert.deepEqual(route.steps.find((step) => step.id === 'plan-accept')?.gate?.acting, ['Accept', 'Revise']);
     assert.match(await readFile(path.join(REPO_ROOT, 'tools', 'package-candidate.mjs'), 'utf8'), /from: 'routes', extensions: \['\.yaml', '\.md'\]/);
     const plan = await shipped();
     await plan.dispose();
   });
 
-  it('06-R2: each step text is at most 1,500 characters and leaves the Then command to the step header', async () => {
-    for (const name of ['investigate/fetch', 'plan/design']) {
+  it('06-R2: each step text is at most 2,100 characters and leaves the Then command to the step header', async () => {
+    for (const name of ['investigate/fetch', 'plan/draft']) {
       const text = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
-      assert.ok(text.length <= 1500, `${name}: ${text.length}`);
+      assert.ok(text.length <= STEP_TEXT_MAX_CHARS, `${name}: ${text.length}`);
       assert.doesNotMatch(text, /route next/, name);
     }
-    const write = await readFile(path.join(REPO_ROOT, 'routes', 'plan', 'design.md'), 'utf8');
-    assert.match(write, /steps\/plan-body\.md/);
+    const write = await readFile(path.join(REPO_ROOT, 'routes', 'plan', 'draft.md'), 'utf8');
+    assert.match(write, /`\{plan\}` \(with frontmatter `status: draft`\)/);
+    assert.match(write, /Final chat message: what the route's closing asks: its Plan block as is, its Not verified items word for word/);
     assert.match(write, /never a bare name/);
-    // Plans that named ruled-out files failed plan-quality in 3 of 4 runs; plans that did not passed 4 of 4.
-    assert.match(write, /a file read and ruled out goes unnamed here too, even as unaffected/i);
-    assert.match(write, /rewrite the whole file with Write, never patch or use the shell/);
-    assert.doesNotMatch(write, /\bEdit\b(?! nothing)/);
+    assert.match(write, /a file read and ruled out goes unnamed here too, even as unaffected|Name only files the plan changes or reuses/i);
+    assert.match(write, /names only rules that shaped a decision/);
+    assert.match(write, /call X at path:N/);
+    assert.doesNotMatch(write, /each id once|not applicable|plan-check flags|sent back|fix only those lines/, 'plan-check records only: no mandatory citation list, no fix round');
+    assert.match(write, /## Iteration N: <title>/);
     assert.match(write, /\[ambicode gate decision:<slug>\]/);
-    assert.match(write, /\| requirement \| section \| code \|/);
-    assert.match(write, /new: <file> <field\/type>/);
-    assert.match(write, /refs --declarations <name> --task \{task\}/);
+    assert.doesNotMatch(write, /refs --declarations|\| requirement \| section \| code \|/);
   });
 
-  it('06-H1: the start and the merged design deliveries stay within their byte caps', async () => {
+  it('06-H2: the draft delivery lists the tracked documentation files, tests and code excluded, and no context notes', async () => {
+    const plan = await shipped();
+    try {
+      await plan.fx.repo.write('.ambicode/context/overview.md', '# Overview of the service\n');
+      await plan.fx.repo.write('docs/architecture.md', '# Architecture\n');
+      await plan.fx.repo.write('src/orders/limit.test.md', 'x\n');
+      await plan.fx.repo.commitAll('docs');
+      const first = await plan.start();
+      assert.match(first.text, /Documentation files \(path, bytes\): docs\/architecture\.md 15\b/);
+      assert.doesNotMatch(first.text, /limit\.test\.md/);
+      assert.doesNotMatch(first.text, /\.ambicode\/context|Overview of the service/);
+      assert.ok(first.bytes <= 4096, `start ${first.bytes}`);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('06-H1: the start and the merged draft deliveries stay within their byte caps', async () => {
     const plan = await shipped();
     try {
       const first = await plan.start();
-      assert.equal(first.position, 'design');
+      assert.equal(first.position, 'draft');
       assert.ok(first.bytes <= 4096, `start ${first.bytes}`);
-      assert.match(first.text, /Read the notes of the modules the change touches and of modules whose helpers other code reuses/);
+      assert.doesNotMatch(first.text, /Read the notes of the modules/);
       const checked = await planCheck(plan, BAD);
       assert.ok(JSON.stringify(checked).length <= 8000);
     } finally {
@@ -103,16 +124,15 @@ describe('06-R1/06-R2 the shipped plan route', () => {
   });
 });
 
-describe('06-P5/06-P6/06-P7 write and check', () => {
-  it('06-P5/D1: one plan check saves once and checks once; a route next at plan-check runs the run list once', async () => {
+describe('06-P5/06-P6/06-P7 write and check', { concurrency: 4 }, () => {
+  it('06-P5/D1: one plan check checks once; a route next at plan-check runs the run list once', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan);
       const out = await planCheck(plan, GOOD);
       assert.equal(out.position, 'plan-accept');
-      assert.equal((await notes(plan, 'plan-draft')).length, 1);
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'worker')).length, 1);
-      assert.equal((await steps(plan, 'design', 'completed')).length, 1);
+      assert.equal((await steps(plan, 'draft', 'completed')).length, 1);
       assert.equal((await lastPrint(plan))['gate'], 'plan-accept');
     } finally {
       await plan.dispose();
@@ -122,7 +142,6 @@ describe('06-P5/06-P6/06-P7 write and check', () => {
       await toDesign(viaNext);
       await viaNext.body(GOOD);
       assert.equal((await viaNext.next()).position, 'plan-accept');
-      assert.equal((await notes(viaNext, 'plan-draft')).length, 1);
       assert.equal((await viaNext.fx.kinds(PLAN_TASK, 'worker')).length, 1);
     } finally {
       await viaNext.dispose();
@@ -150,7 +169,65 @@ describe('06-P5/06-P6/06-P7 write and check', () => {
     }
   });
 
-  it('S4 06-P6: a failing check is recorded once and the route goes on to plan-accept with the bad anchors printed; design is not re-delivered', async () => {
+  it('a plan whose requirements paraphrase the ticket prints both versions at plan-accept, alone or beside bad anchors, never as "no plan body"', async () => {
+    const REQ = '# Plan\n\n## Requirements\n- "The list shows every row" (Iteration 1)\n\n';
+    for (const [body, head] of [[REQ, /Plan check FAILED: 1 requirements not word for word\./], [`${REQ}\`src/orders/limit.ts:40\`\n`, /Plan check FAILED: 1 bad anchors, 1 requirements not word for word\./]] as const) {
+      const plan = await shipped();
+      try {
+        await toDesign(plan);
+        await mkdir(path.join(taskDir(plan), 'requirements'), { recursive: true });
+        await writeFile(path.join(taskDir(plan), 'requirements', 'request.json'), JSON.stringify({ key: 'request', content: 'The list shows all rows at once.' }));
+        const out = await planCheck(plan, body);
+        assert.equal(out.position, 'plan-accept');
+        assert.match(out.text, head);
+        assert.doesNotMatch(out.text, /no plan body/);
+        assert.match(out.text, /requirement not word for word: plan "The list shows every row" vs ticket "The list shows all rows at once\."/);
+      } finally {
+        await plan.dispose();
+      }
+    }
+  });
+
+  it('a plan accepted with a requirement miss carries the miss into the report gaps', async () => {
+    const plan = await shipped();
+    try {
+      await toDesign(plan, { answers: [{ gate: 'plan-accept', option: 'Accept' }] });
+      await mkdir(path.join(taskDir(plan), 'requirements'), { recursive: true });
+      await writeFile(path.join(taskDir(plan), 'requirements', 'request.json'), JSON.stringify({ key: 'request', content: 'The list shows all rows at once.' }));
+      await planCheck(plan, '# Plan\n\n## Requirements\n- "The list shows every row" (Iteration 1)\n');
+      assert.match(gapsOf(await plan.fx.ledger(PLAN_TASK)).join('\n'), /plan-check: 1 requirements not word for word: "The list shows every row"$/m);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('a check that misses anchors and requirements leads its failure message with both counts, ahead of the listed anchors', async () => {
+    const plan = await shipped();
+    try {
+      await toDesign(plan, { answers: [{ gate: 'plan-accept', option: 'Accept' }] });
+      await mkdir(path.join(taskDir(plan), 'requirements'), { recursive: true });
+      await writeFile(path.join(taskDir(plan), 'requirements', 'request.json'), JSON.stringify({ key: 'request', content: 'The list shows all rows at once.' }));
+      await planCheck(plan, `# Plan\n\n## Requirements\n- "The list shows every row" (Iteration 1)\n\n\`src/orders/limit.ts:40\` \`src/nowhere/a-very-long-directory-name/another-long-directory-name/file-with-a-long-name.ts:1\`\n`);
+      const gap = gapsOf(await plan.fx.ledger(PLAN_TASK)).find((line) => line.startsWith('plan-check:'))!;
+      assert.match(gap, /^plan-check: 2 bad anchors, 1 requirements not word for word: src\/orders\/limit\.ts:40 /);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('a check that could not compare requirements says so at plan-accept and in the report gaps, not only in the ledger', async () => {
+    const plan = await shipped();
+    try {
+      await toDesign(plan, { answers: [{ gate: 'plan-accept', option: 'Accept' }] });
+      const out = await planCheck(plan, '# Plan\n\nno requirements section\n');
+      assert.match(out.text, /requirements not checked: no ## Requirements section/);
+      assert.ok(gapsOf(await plan.fx.ledger(PLAN_TASK)).includes('requirements not checked: no ## Requirements section'));
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('S4 06-P6: a failed check is recorded and the route goes on to plan-accept with the bad anchors printed: one attempt, no revise', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan);
@@ -159,49 +236,89 @@ describe('06-P5/06-P6/06-P7 write and check', () => {
       assert.match(failed.text, /Plan check FAILED: 1 bad anchors\.\nsrc\/orders\/limit\.ts:40 line-out-of-range/);
       assert.match(failed.text, /Accept \(/);
       assert.match(failed.text, /Revise \(/);
-      assert.equal((await plan.fx.kinds(PLAN_TASK, 'worker')).length, 1);
-      assert.equal((await notes(plan, 'plan-draft')).length, 1, '06-P9: the failed draft stays');
-      assert.equal((await steps(plan, 'design', 'delivered')).length, 1);
-      assert.equal((await plan.fx.kinds(PLAN_TASK, 'revise')).length, 0);
+      assert.equal((await plan.fx.kinds(PLAN_TASK, 'revise')).length, 0, 'the check never sends the plan back');
+      assert.equal((await steps(plan, 'draft', 'completed')).length, 1);
       const gap = gapsOf(await plan.fx.ledger(PLAN_TASK)).join('\n');
       assert.match(gap, /plan-check: 1 bad anchors: src\/orders\/limit\.ts:40 line-out-of-range/);
     } finally {
       await plan.dispose();
     }
   });
-});
 
-describe('plan-check coverage rows', () => {
-  it('a row naming no code representation fails the check, prints at the gate and is a gap; the route does not loop back', async () => {
+  it('the draft step names the plan body by its absolute path: the task lives under the repository root, which the session directory need not be', async () => {
+    const plan = await shipped();
+    try {
+      const first = await toDesign(plan);
+      assert.ok(first.text.includes(`\`${path.join(await realpath(taskDir(plan)), 'plan.md')}\``), first.text);
+      assert.doesNotMatch(first.text, /to `\.ambicode\//);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('route next with no plan body saved records the check as a missing body naming where it belongs, instead of crashing the script', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan);
-      const failed = await planCheck(plan, '# Plan\n\n| requirement | section | code |\n|---|---|---|\n| one default per workspace | Iteration 3 | |\n');
-      assert.equal(failed.position, 'plan-accept');
-      assert.match(failed.text, /Coverage rows without code:\none default per workspace/);
+      const sent = await plan.next();
+      assert.equal(sent.position, 'plan-accept');
+      const where = path.join(await realpath(taskDir(plan)), 'plan.md');
+      const failed = (await steps(plan, 'plan-check', 'failed'))[0]!;
+      assert.equal(failed['code'], 'plan-body-missing');
+      assert.ok(String(failed['message']).includes(where), String(failed['message']));
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'revise')).length, 0);
-      assert.match(gapsOf(await plan.fx.ledger(PLAN_TASK)).join('\n'), /plan-check: 1 coverage rows without code: one default per workspace/);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('a human Revise after a failed check reruns draft, and the fixed draft reaches the gate with no failure line', async () => {
+    const plan = await shipped();
+    try {
+      await toDesign(plan);
+      assert.equal((await planCheck(plan, BAD)).position, 'plan-accept');
+      await plan.hook('plan-accept', 'Revise', (await lastPrint(plan)).id);
+      const fixed = await planCheck(plan, GOOD);
+      assert.equal(fixed.position, 'plan-accept');
+      assert.doesNotMatch(fixed.text, /Plan check FAILED/);
     } finally {
       await plan.dispose();
     }
   });
 });
 
-describe('06-R4/06-R5/06-R6 the plan-accept gate', () => {
-  it('06-R4/D11: the gate prints the draft, its hash, the marker and the Revise count; the draft precedes any acceptance', async () => {
+describe('06-R4/06-R5/06-R6 the plan-accept gate', { concurrency: 4 }, () => {
+  it('06-R4/D11: the chat details lead with the absolute plan.md path and the iteration titles, the question stays plain, and the print has the marker and the Revise count', async () => {
     const plan = await shipped();
     try {
       const gate = await plan.toGate();
       assert.equal(gate.position, 'plan-accept');
       const print = await lastPrint(plan);
       assert.match(gate.text, new RegExp(`\\[ambicode gate plan-accept ${print.id}\\]`));
-      assert.match(gate.text, /plan-draft_.*\.md [0-9a-f]{12}/);
+      const planPath = path.join(await realpath(taskDir(plan)), 'plan.md');
+      const details = String(print['details']);
+      assert.equal(details.split('\n')[0], planPath);
+      assert.equal(print['question'], 'Accept this plan?');
+      assert.ok(!String(print['question']).includes(planPath));
+      assert.ok(gate.text.indexOf(planPath) < gate.text.indexOf('Then ask: Accept this plan?'));
+      assert.doesNotMatch(details, /Files changed|open decisions/);
+      assert.doesNotMatch(gate.text, /Object:/);
       assert.match(gate.text, /Revise \(3 left\)/);
       await plan.hook('plan-accept', 'Accept', print.id);
-      const ledger = await plan.fx.ledger(PLAN_TASK);
-      const draftAt = ledger.findIndex((entry) => entry.kind === 'note' && entry['note'] === 'plan-draft');
-      const acceptedAt = ledger.findIndex((entry) => entry.kind === 'acceptance' && entry['gate'] === 'plan-accept');
-      assert.ok(draftAt >= 0 && draftAt < acceptedAt);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('06-R4: the details list the Iteration headings as numbered titles', async () => {
+    const plan = await shipped();
+    try {
+      await plan.start();
+      await plan.body('# Plan\n\n## Iteration 1: Add the limit\nx\n\n## Iteration 2: Wire it\ny\n');
+      const first = await plan.next();
+      if (first.position !== 'plan-accept') await plan.next();
+      const details = String((await lastPrint(plan))['details']);
+      assert.match(details, /\n1\. Add the limit\n2\. Wire it/);
     } finally {
       await plan.dispose();
     }
@@ -216,46 +333,89 @@ describe('06-R4/06-R5/06-R6 the plan-accept gate', () => {
       assert.notEqual(done, null);
       const promoted = await notes(plan, 'plan');
       assert.equal(promoted.length, 1);
-      assert.ok(typeof promoted[0]!['promotedFrom'] === 'string');
+      assert.equal(promoted[0]!['anchorsBad'], 0);
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'exit')).length, 1);
-      await assert.rejects(plan.promote(), { code: 'plan-not-accepted' });
+      await assert.rejects(plan.accept(), { code: 'plan-not-accepted' });
       assert.equal((await notes(plan, 'plan')).length, 1);
     } finally {
       await plan.dispose();
     }
   });
 
-  it('S3/S13 06-R6: accept A after draft B → re-print for B with no new write or check; Accept B promotes once; a stray instance binds nothing', async () => {
+  it('the closing of an accepted plan lists the plan path and one line per iteration with its Goal sentence, and asks to copy that block', async () => {
     const plan = await shipped();
     try {
       await plan.toGate();
-      const printA = await lastPrint(plan);
-      await plan.saveDraft('# Plan\n\n1. Different.\n');
-      const [writes, workers] = [(await steps(plan, 'design', 'delivered')).length, (await plan.fx.kinds(PLAN_TASK, 'worker')).length];
-      const reask = await plan.hook('plan-accept', 'Accept', printA.id);
-      assert.equal(reask.position, 'plan-accept');
-      const printB = await lastPrint(plan);
-      assert.notEqual(printB.id, printA.id);
-      assert.notEqual((printB['object'] as { contentHash: string }).contentHash, (printA['object'] as { contentHash: string }).contentHash);
-      assert.equal((await steps(plan, 'design', 'delivered')).length, writes);
-      assert.equal((await plan.fx.kinds(PLAN_TASK, 'worker')).length, workers);
-      const stray = await plan.hook('plan-accept', 'Accept', '99');
-      assert.equal(stray.position, 'plan-accept');
-      assert.equal((await notes(plan, 'plan')).length, 0);
-      const done = await plan.hook('plan-accept', 'Accept', (await lastPrint(plan)).id);
+      const print = await lastPrint(plan);
+      await plan.body('# Plan\n\n## Requirements\n- "x" (Iteration 1)\n\n## Iteration 1: Add the limit\n- *Goal*: Orders over the limit are refused. Nothing else changes.\n- *Changes*: `src/orders/limit.ts:1`\n\n## Iteration 2: Wire it\n- *Goal*: The CLI calls the limit.\n');
+      const done = await plan.hook('plan-accept', 'Accept', print.id);
       assert.equal(done.position, 'complete');
-      const promoted = (await notes(plan, 'plan'))[0]!;
-      assert.match(done.text, /Recorded: plan-accept: Accept; plan saved at \S+/);
-      assert.ok(done.text.includes(String(promoted['path'])));
-      assert.doesNotMatch(done.text, /plan-draft saved/);
-      assert.equal((await notes(plan, 'plan')).length, 1);
-      assert.equal((await readdir(taskDir(plan))).filter((name) => name === 'plan.md').length, 1);
+      assert.match(done.text, new RegExp(`\\nPlan \\(accepted\\): \\.ambicode/tasks/${PLAN_TASK}/plan\\.md\\n1\\. Add the limit: Orders over the limit are refused\\.\\n2\\. Wire it: The CLI calls the limit\\.\\n`));
+      assert.match(done.text, /write your final message: the Plan block above as is/);
+      assert.doesNotMatch(done.text, /`Done\.`/);
     } finally {
       await plan.dispose();
     }
   });
 
-  it('S5 06-R5: the model cannot send the plan back; a human Revise reruns design with its repeat intact; a flag Revise is declined', async () => {
+  it('the closing shows the whole first Goal sentence, however long', async () => {
+    const plan = await shipped();
+    try {
+      await plan.toGate();
+      const print = await lastPrint(plan);
+      const long = `Orders over the limit are refused ${'with a clear message naming the limit and the order total '.repeat(4)}and nothing else changes.`;
+      assert.ok(long.length > 160);
+      await plan.body(`# Plan\n\n## Iteration 1: Add the limit\n- *Goal*: ${long} Second sentence.\n`);
+      const done = await plan.hook('plan-accept', 'Accept', print.id);
+      assert.ok(done.text.includes(`\n1. Add the limit: ${long}\n`));
+      assert.doesNotMatch(done.text, /…/);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('a Rejected plan shows its real status in the Plan line, and a Goal of a later section is not taken by the last iteration', async () => {
+    const plan = await shipped();
+    try {
+      await plan.toGate();
+      const print = await lastPrint(plan);
+      await plan.body('---\nstatus: draft\n---\n# Plan\n\n## Iteration 1: Add the limit\n- *Goal*: Orders over the limit are refused.\n\n## Iteration 2: Wire it\n- *Changes*: `src/orders/limit.ts:1`\n\n## Assumptions\n- *Goal*: Not an iteration goal.\n');
+      const done = await plan.hook('plan-accept', 'Reject', print.id);
+      assert.equal(done.position, 'complete');
+      assert.match(done.text, new RegExp(`\\nPlan \\(draft\\): \\.ambicode/tasks/${PLAN_TASK}/plan\\.md\\n1\\. Add the limit: Orders over the limit are refused\\.\\n2\\. Wire it\\n\\n`));
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('REPRO S3/S13 06-R6: a user edit of plan.md after the gate printed is accepted as it is, not re-asked; a stray instance binds nothing', async () => {
+    const plan = await shipped();
+    try {
+      await plan.toGate();
+      const print = await lastPrint(plan);
+      const stray = await plan.hook('plan-accept', 'Accept', '99');
+      assert.equal(stray.position, 'plan-accept');
+      assert.equal((await notes(plan, 'plan')).length, 0);
+      const file = path.join(taskDir(plan), 'plan.md');
+      await writeFile(file, '---\nstatus: draft\n---\n# Plan\n\n1. Edited by the user.\n');
+      const [writes, workers] = [(await steps(plan, 'draft', 'delivered')).length, (await plan.fx.kinds(PLAN_TASK, 'worker')).length];
+      const done = await plan.hook('plan-accept', 'Accept', print.id);
+      assert.equal(done.position, 'complete');
+      const text = await readFile(file, 'utf8');
+      assert.match(text, /^---\nstatus: accepted\n---\n# Plan\n\n1\. Edited by the user\./);
+      const accepted = (await notes(plan, 'plan'))[0]!;
+      assert.equal(accepted['contentHash'], `sha256:${createHash('sha256').update(text).digest('hex').slice(0, 32)}`);
+      assert.match(done.text, /Recorded: plan-accept: Accept; plan saved at \S+plan\.md/);
+      assert.equal((await notes(plan, 'plan')).length, 1);
+      assert.equal((await steps(plan, 'draft', 'delivered')).length, writes);
+      assert.equal((await plan.fx.kinds(PLAN_TASK, 'worker')).length, workers + 1, 'Accept re-runs the anchor check on the file as it is');
+      assert.deepEqual((await readdir(taskDir(plan))).filter((name) => name.startsWith('plan')), ['plan.md']);
+    } finally {
+      await plan.dispose();
+    }
+  });
+
+  it('S5 06-R5: the model cannot send the plan back; a human Revise reruns draft with its repeat intact; a flag Revise is declined', async () => {
     const plan = await shipped();
     try {
       await plan.start();
@@ -297,7 +457,7 @@ describe('06-R4/06-R5/06-R6 the plan-accept gate', () => {
   });
 });
 
-describe('06-R8/06-R9/06-H4 acting authority', () => {
+describe('06-R8/06-R9/06-H4 acting authority', { concurrency: 4 }, () => {
   it('S1 06-R1/06-R8: an untrusted headless --answer plan-accept=Accept is declined, no preanswer, Reject by default, nothing promoted', async () => {
     const plan = await shipped();
     try {
@@ -315,28 +475,27 @@ describe('06-R8/06-R9/06-H4 acting authority', () => {
     }
   });
 
-  it('S14 06-R9/06-H4: a failed check reaches the gate and a trusted Accept preanswer promotes that first draft, with the failure under Not verified', async () => {
+  it('S14 06-R9/06-H4: a check that fails reaches the gate and a trusted Accept preanswer promotes that draft, with the failure under Not verified', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan, { answers: [{ gate: 'plan-accept', option: 'Accept' }] });
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'preanswer')).length, 1);
       await planCheck(plan, BAD);
       assert.equal((await notes(plan, 'plan')).length, 1);
-      assert.equal((await steps(plan, 'design', 'delivered')).length, 1);
       assert.match(gapsOf(await plan.fx.ledger(PLAN_TASK)).join('\n'), /plan-check: 1 bad anchors/);
     } finally {
       await plan.dispose();
     }
   });
 
-  it('a user-set headless run whose check fails hands the first draft to the gate with the failure and no Revise', async () => {
+  it('a user-set headless run whose check fails hands the draft that still fails to the gate with the failure and no Revise', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan, { headless: true, answers: [{ gate: 'plan-accept', option: 'Accept' }] });
       await planCheck(plan, BAD);
       const print = (await plan.fx.kinds(PLAN_TASK, 'gate')).findLast((entry) => entry['gate'] === 'plan-accept')!;
       assert.deepEqual(print['options'], ['Accept', 'Reject']);
-      assert.match(String(print['question']), /Plan check FAILED: 1 bad anchors\..*Headless: this draft is accepted or rejected as it is, never revised\./s);
+      assert.match(String(print['details']), /Plan check FAILED: 1 bad anchors\..*Headless: this draft is accepted or rejected as it is, never revised\./s);
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'revise')).filter((entry) => entry['via'] === 'gate').length, 0);
     } finally {
       await plan.dispose();
@@ -358,7 +517,7 @@ describe('06-R8/06-R9/06-H4 acting authority', () => {
 
 });
 
-describe('06-H3 without hook support', () => {
+describe('06-H3 without hook support', { concurrency: 4 }, () => {
   it('06-H3: with AskUserQuestion binding unsupported, a hook Accept binds nothing and a flag Accept stays declined', async () => {
     const plan = await shipped();
     try {
@@ -376,8 +535,8 @@ describe('06-H3 without hook support', () => {
   });
 });
 
-describe('06-R3 decision gates', () => {
-  it('06-R3: a design AskUserQuestion with the decision marker records gate {class: decision} and acceptance {via: hook}', async () => {
+describe('06-R3 decision gates', { concurrency: 4 }, () => {
+  it('06-R3: a draft AskUserQuestion with the decision marker records gate {class: decision} and acceptance {via: hook}', async () => {
     const plan = await shipped();
     try {
       await plan.start();
@@ -394,64 +553,29 @@ describe('06-R3 decision gates', () => {
   });
 });
 
-describe('06-P9/D1 interruption', () => {
-  it('S10: route next after a completed check run is idempotent for the draft: a repeated check saves one more draft and no draft is deleted', async () => {
+describe('06-P9/D1 interruption', { concurrency: 4 }, () => {
+  it('S10: route next after a completed check run is idempotent: one check, one gate', async () => {
     const plan = await shipped();
     try {
       await toDesign(plan);
       await plan.body(GOOD);
-      await plan.saveDraft(GOOD);
       assert.equal((await plan.next()).position, 'plan-accept');
-      assert.equal((await notes(plan, 'plan-draft')).length, 2);
+      assert.equal((await plan.next()).position, 'plan-accept');
       assert.equal((await plan.fx.kinds(PLAN_TASK, 'worker')).length, 1);
-      assert.equal((await readdir(taskDir(plan))).filter((name) => name.startsWith('plan-draft_')).length, 2);
-    } finally {
-      await plan.dispose();
-    }
-  });
-
-  it('S10 06-P9: no crash repair exists: promoting after a crash between rename and ledger entry fails plan-draft-missing', async () => {
-    const plan = await shipped();
-    try {
-      await plan.toGate();
-      await plan.hook('plan-accept', 'Accept', (await lastPrint(plan)).id);
-      const ledger = await plan.fx.ledger(PLAN_TASK);
-      const promoted = ledger.findLast((entry) => entry.kind === 'note' && entry['note'] === 'plan')!;
-      const kept = ledger.filter((entry) => entry.id !== promoted.id && entry.kind !== 'exit' && !(entry.kind === 'step' && entry['step'] === 'promote'));
-      await writeFile(path.join(taskDir(plan), 'ledger.jsonl'), kept.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
-      await assert.rejects(plan.promote(), (error: { code?: string }) => error.code === 'plan-draft-missing');
-      assert.equal((await notes(plan, 'plan')).length, 0);
     } finally {
       await plan.dispose();
     }
   });
 });
 
-describe('06-N2 one live plan route per task', () => {
-  it('another session starting the task interrupts the route, and the draft is saved for the new one', async () => {
-    const plan = await shipped();
-    try {
-      await toDesign(plan);
-      await plan.start({ session: SESSION_B });
-      assert.deepEqual((await plan.fx.kinds(PLAN_TASK, 'exit')).map((entry) => entry['reason']), ['interrupted']);
-      await plan.saveDraft('# Plan\n');
-      const [first, second] = await plan.fx.kinds(PLAN_TASK, 'route');
-      const draft = (await notes(plan, 'plan-draft')).at(-1)!;
-      assert.deepEqual([draft['route'] === second!.id, draft['route'] === first!.id], [true, false]);
-    } finally {
-      await plan.dispose();
-    }
-  });
-});
-
-describe('06-R11 launch', () => {
+describe('06-R11 launch', { concurrency: 4 }, () => {
   it('06-R11: a typed /ambicode:plan starts the shipped route on the hook channel and runs no prepare', async () => {
     const plan = await shipped();
     try {
       const deps = { load: async () => hookDeps(plan) };
       const output = (await runHook(plan.fx.runtime, JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: SESSION_A, cwd: plan.fx.repo.root, scratchpad_dir: plan.fx.scratchpad, prompt: `/ambicode:plan add an order limit --task ${PLAN_TASK}` }), deps)) as { hookSpecificOutput?: { additionalContext: string } };
       const text = output.hookSpecificOutput?.additionalContext ?? '';
-      assert.match(text, new RegExp(`\\[ambicode\\] plan · task ${PLAN_TASK} · step design`));
+      assert.match(text, new RegExp(`\\[ambicode\\] plan · task ${PLAN_TASK} · step draft`));
       assert.doesNotMatch(text, /AMBICODE ran `prepare/);
       const route = (await plan.fx.kinds(PLAN_TASK, 'route'))[0]!;
       assert.equal(route['channel'], 'hook');
@@ -461,14 +585,14 @@ describe('06-R11 launch', () => {
   });
 });
 
-describe('06-C7 project answers', () => {
+describe('06-C7 project answers', { concurrency: 4 }, () => {
   it('06-C7: the project answered in one task is not asked again by another task of the same session', async () => {
     const config = CONFIG.replace(/  - \{ id: app,.*\}$/, '  - { id: orders, root: "src/orders", paths: [src/orders/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }\n  - { id: invoices, root: "src/invoices", paths: [src/invoices/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }');
     const plan = await planFixture({ shipped: true, config });
     try {
       await plan.start({ text: 'Add orderLimit' });
-      assert.equal((await plan.next({ project: 'orders' })).position, 'design');
-      assert.equal((await plan.start({ text: 'Add another limit', task: 'second-task' })).position, 'design');
+      assert.equal((await plan.next({ project: 'orders' })).position, 'draft');
+      assert.equal((await plan.start({ text: 'Add another limit', task: 'second-task' })).position, 'draft');
     } finally {
       await plan.dispose();
     }
