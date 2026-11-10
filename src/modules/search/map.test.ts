@@ -145,12 +145,15 @@ describe('map', () => {
     }
   });
 
-  it('lists one file per folder and says how many it folded; a rarer term outranks a broad one', async () => {
-    const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n' });
+  it('lists one row per entity: two unrelated files of one folder both appear, the files of one entity collapse to one row and the collapse is counted', async () => {
+    const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n', 'src/cart/discount.model.ts': 'export const applyDiscount = 1;\n' });
     try {
       const found = await map(fx, ['shortlist'], ['discount', 'export']);
-      assert.equal(found.candidates.filter((candidate) => candidate.path.startsWith('src/cart/')).length, 1);
-      assert.ok(found.limitations.some((note) => /more file\(s\) in folders already listed/.test(note)));
+      const cart = found.candidates.map((candidate) => candidate.path).filter((path) => path.startsWith('src/cart/'));
+      assert.ok(cart.includes('src/cart/cart.service.ts') && cart.some((path) => path.startsWith('src/cart/discount.')), cart.join('|'));
+      assert.equal(cart.filter((path) => path.startsWith('src/cart/discount.')).length, 1, 'discount.ts and discount.model.ts are one entity');
+      assert.ok(found.limitations.some((note) => /more file\(s\) in entities already listed/.test(note)));
+      assert.ok(found.debug.spreadDropped.length > 0);
       const seeded = await buildMap(fx.runtime, { project, mode: 'context', layers: ['shortlist'], terms: ['discount'], paths: ['src/cart/cart.service.ts'] });
       assert.ok(seeded.candidates.some((candidate) => candidate.path === 'src/cart/cart.service.ts'), 'a path the caller named is never folded');
       const rare = await map(fx, ['shortlist'], ['checkout', 'unrelated']);
@@ -184,31 +187,65 @@ describe('map', () => {
     }
   });
 
-  it('keeps spec and config rows on their own file when the request is about them, and moves them otherwise', async () => {
+  it('debug names the fold, the spread losses and the floor losses, and none of them reach the printed map', async () => {
+    const wideCount = 12;
+    const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n', ...Object.fromEntries(Array.from({ length: wideCount }, (_, index) => [`src/wide/w.a${index}.ts`, 'export const sharedword = 1;\n'])) });
+    try {
+      const found = await map(fx, PROMPT, ['discount', 'sharedword']);
+      const wide = (path: string): boolean => path.startsWith('src/wide/');
+      const inPool = (path: string): boolean => found.pool.some((row) => row.path === path);
+      assert.equal(found.debug.folded['src/cart/discount.spec.ts'], 'src/cart/discount.ts');
+      assert.ok(found.debug.spreadDropped.every(inPool));
+      const survivors = found.pool.filter((row) => wide(row.path) && !found.debug.spreadDropped.includes(row.path));
+      assert.equal(survivors.length, 1, 'the wide files are one entity: the spread keeps one row and reports the other ones as dropped');
+      assert.equal(found.debug.spreadDropped.filter(wide).length, wideCount - 1);
+      assert.ok(found.debug.floorDropped.every((path) => inPool(path) && !found.candidates.some((row) => row.path === path)), 'a floor loss is a pool row that is not listed');
+      assert.ok(found.debug.floorDropped.includes(survivors[0]!.path), 'the one wide file left scores far below the top row and is cut by the floor');
+      assert.ok(!found.candidates.some((row) => wide(row.path) || row.path.endsWith('.spec.ts')));
+      assert.equal(found.entry['candidates'], found.candidates.length + found.omitted);
+      assert.equal(found.text.includes('floorDropped') || found.text.includes('spreadDropped'), false);
+      assert.deepEqual(found.text, (await map(fx, PROMPT, ['discount', 'sharedword'])).text, 'the printed map is the same on a second run');
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('folds or drops companion rows whether or not the request names their kind', async () => {
     const fx = await repo({ 'tests/discount.test.ts': 'import { applyDiscount } from "../src/cart/discount";\n', 'src/settings/discount.config.ts': 'export default { rate: 1 };\n' });
     try {
       const listed = async (request: string): Promise<string[]> => (await buildMap(fx.runtime, { project, mode: 'prompt', layers: ['shortlist'], terms: ['discount'], request })).candidates.map((candidate) => candidate.path);
-      assert.deepEqual(await listed('Why is the discount wrong?'), ['src/cart/discount.ts']);
-      assert.deepEqual(await listed('Why is the discount build target wrong?'), ['src/cart/discount.ts'], 'build output directories are not companions');
-      assert.ok((await listed('Which tests cover the discount?')).includes('tests/discount.test.ts'));
-      assert.ok((await listed('Where is the discount config read?')).includes('src/settings/discount.config.ts'));
+      assert.deepEqual((await listed('Why is the discount wrong?')).filter((path) => !path.endsWith('cart.service.ts')), ['src/cart/discount.ts']);
+      assert.ok(!(await listed('Which tests cover the discount?')).includes('tests/discount.test.ts'), 'a request naming tests still folds them');
+      assert.ok(!(await listed('Where is the discount config read?')).includes('src/settings/discount.config.ts'), 'a request naming config still folds it');
+      const seeded = await buildMap(fx.runtime, { project, mode: 'prompt', layers: ['shortlist'], terms: ['discount'], request: 'Which tests cover the discount?', paths: ['tests/discount.test.ts'] });
+      assert.ok(seeded.candidates.some((candidate) => candidate.path === 'tests/discount.test.ts'), 'a seed path stays unfolded');
     } finally {
       await fx.dispose();
     }
   });
 
   it('renders only the limitations the model can act on; the ledger entry keeps all of them', async () => {
-    const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n', 'src/assets/i18n.json': '{ "label": "ZebraCrossing" }\n' });
+    const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n', 'src/cart/discount.model.ts': 'export const applyDiscount = 1;\n', 'src/assets/i18n.json': '{ "label": "ZebraCrossing" }\n' });
     try {
       const found = await map(fx, ['shortlist', 'retrieve'], ['discount', 'export', 'ZebraCrossing', 'qqNoSuchWord']);
       const shown = JSON.parse(found.text.split('\n').find((line) => line.startsWith('{"candidates"'))!) as { limitations?: string[] };
-      assert.ok(found.limitations.some((note) => /more file\(s\) in folders already listed/.test(note)));
+      assert.ok(found.limitations.some((note) => /more file\(s\) in entities already listed/.test(note)));
       assert.ok(found.limitations.some((note) => /^search index built now, \d+ ms$/.test(note)));
-      assert.equal(shown.limitations?.length, 3, shown.limitations?.join('|'));
-      assert.match(shown.limitations![0]!, /^"export" matched \d+ of \d+ files; ignored$/);
-      assert.match(shown.limitations![1]!, /^no file matches the term "qqNoSuchWord"/);
-      assert.equal(shown.limitations![2], '"ZebraCrossing" is in no code file, only in src/assets/i18n.json');
+      const kindOf = (note: string): string => /^"[^"]+" matched \d+ of \d+ files; ignored$/.test(note) ? 'ignored' : /^no file matches the term "qqNoSuchWord"/.test(note) ? 'no match' : /^"ZebraCrossing" is in no code file, only in src\/assets\/i18n\.json$/.test(note) ? 'outside code' : `internal: ${note}`;
+      assert.deepEqual(new Set((shown.limitations ?? []).map(kindOf)), new Set(['ignored', 'no match', 'outside code']), 'exactly the notes about request words are shown: no entity, floor, byte-cut or index note');
+      assert.equal(shown.limitations?.length, 3, 'each actionable note once');
       assert.deepEqual(found.entry['limitations'], found.limitations);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('a request word does not match a file whose name only starts like it', async () => {
+    const fx = await repo({ 'src/ui/user-facade.ts': 'export const mock = 1;\n', 'src/ui/face-list.ts': 'export const list = 1;\n' });
+    try {
+      const found = await map(fx, ['shortlist'], ['faces', 'facing']);
+      assert.ok(found.pool.some((row) => row.path === 'src/ui/face-list.ts'), 'the word still finds its own forms');
+      assert.ok(!found.pool.some((row) => row.path === 'src/ui/user-facade.ts'), 'faces and facing do not list a facade file');
     } finally {
       await fx.dispose();
     }
@@ -478,6 +515,22 @@ describe('map in-pool ranking', () => {
       const score = (path: string) => found.pool.find((candidate) => candidate.path === path)!.score;
       assert.ok(score('src/misc/basalt.ts') > 0 && score('src/rock/solo.ts') > score('src/misc/basalt.ts'));
       assert.deepEqual(paths.slice(1).sort(), ['src/basalt/a.ts', 'src/basalt/b.ts', 'src/basalt/c.ts', 'src/misc/basalt.ts']);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('of two rows with the same score the one whose own file name carries another request word ranks first, whatever the path order', async () => {
+    const fx = await repo({
+      'src/basalt/aaa.ts': 'export const a = 1;\n',
+      'src/basalt/zzz-export.ts': 'export const z = 1;\n',
+    });
+    try {
+      const found = await map(fx, ['shortlist'], ['basalt', 'export']);
+      const score = (path: string) => found.pool.find((candidate) => candidate.path === path)?.score;
+      assert.equal(score('src/basalt/zzz-export.ts'), score('src/basalt/aaa.ts'), 'the two rows tie');
+      const paths = found.pool.map((candidate) => candidate.path);
+      assert.ok(paths.indexOf('src/basalt/zzz-export.ts') < paths.indexOf('src/basalt/aaa.ts'), paths.join(','));
     } finally {
       await fx.dispose();
     }

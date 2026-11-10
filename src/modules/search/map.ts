@@ -30,10 +30,10 @@ const PASS2_NAMES = 4;
 /** A request word found only in json, html or markdown is listed with this many files, for this many words: enough to open the right one, not a second map. */
 const ELSEWHERE_PATHS = 3;
 const ELSEWHERE_TERMS = 3;
-/** One file per folder: the answer unit is the folder. One 10-case bench on one repository: all-returned F1 .203 -> .227, with the weighting below .253; chosen on all 10 cases. */
-const MAX_PER_DIRECTORY = 1;
-/** A folder holding a named file lists 2: the files beside the change are the ones whose convention it follows or breaks (the review brief's per-file same-folder count). */
-const MAX_PER_SEED_DIRECTORY = 2;
+/** One row per entity (folder + file name before the first dot): the answer unit is the entity, so unrelated files of one folder each get a row. 10-case bench of one repository: F1 .384 -> .387, recall .509 -> .493, precision .370 -> .376, rows 15.9 -> 16.0. */
+const MAX_PER_ENTITY = 1;
+/** An entity holding a named file lists 2: the files beside the change are the ones whose convention it follows or breaks (the review brief's per-file same-folder count). */
+const MAX_PER_SEED_ENTITY = 2;
 /** Rows scoring under this share of the best row are not listed (prompt mode). One 10-case bench of a JS/TS repository and 28 cases of three small repositories of other stacks, offline on the one-per-folder list: .12 gave F1 .438 on the first (from .462; 3571 .566 -> .481, 5164 .308 -> .255) and .319 on the others (from .189), printed rows 19.5 -> 17.2 and 21.4 -> 9.7; .10 .456/.290, .15 .439/.338, .20 .433/.392, .30 .384/.461 (offline for .10 and .30). */
 const LIST_FLOOR = 0.12;
 const SPANS = 3;
@@ -62,6 +62,8 @@ interface MapResult {
   collisions: string[];
   limitations: string[];
   omitted: number;
+  /** Where each pool stage dropped or moved a file; the offline replay reads it. Not in `entry`, not printed. */
+  debug: { folded: Record<string, string | null>; spreadDropped: string[]; floorDropped: string[] };
   /** MAP_LEGEND (three lines), then compact JSON. At most MAP_LIMIT_BYTES. */
   text: string;
   bytes: number;
@@ -201,6 +203,7 @@ const UNDER_FLOOR = 0.999;
 /** A folder that has a hit of its own and sits one import or mention away from one of the 8 best-scored rows takes half that row's score. 10 cases of one repository: F1 .419 -> .452, top8 .381 -> .410, absent/cut/printed/top 20/51/25/30 (weights .3 gave .444/.390 and sources 3 .432-.441, .8 gave .439). */
 const NEIGHBOUR_SOURCES = 8;
 const NEIGHBOUR_BOOST = 0.5;
+const namedWords = (name: string, stems: ReadonlySet<string>): number => wordsOf(name.replace(/\.[^.]+$/, '')).map(stem).filter((word) => stems.has(word)).length;
 /**
  * Folder rows of the search index scored against the request's words: idf over rows, field weights, phrase bonuses and
  * the module gate; one candidate file per retrieved folder, the best at SCORE.directory and the rest in proportion.
@@ -264,15 +267,10 @@ function retrieve(rows: readonly FolderRow[], terms: readonly string[], files: R
     const choices = entry.row.files.map((file) => `${folder}/${file}`).filter((file) => files.has(file));
     if (choices.length === 0) continue;
     // The file whose own name carries the most request words stands for the folder; without any, the first by name.
-    const path = choices.map((file) => ({ file, named: wordsOf(file.slice(folder.length + 1).replace(/\.[^.]+$/, '')).map(stem).filter((word) => hits.has(word)).length })).sort((a, b) => b.named - a.named || (a.file < b.file ? -1 : 1))[0]!.file;
+    const path = choices.map((file) => ({ file, named: namedWords(file.slice(folder.length + 1), hits) })).sort((a, b) => b.named - a.named || (a.file < b.file ? -1 : 1))[0]!.file;
     found.push({ path, score: (SCORE.directory * score) / ranked[0]!.score, reasons: [`retrieved: ${reasons.slice(0, 3).join(', ')}`], terms: behind });
   }
   return found;
-}
-
-/** A request word that, written into a path (`word/`, `x.word.ts`, `x_word.ts`), makes the path a companion by the classifier that drops companions: `tests`, `spec`, `mocks`, `config`. Build output and vendored directories are not companions (`build`, `target`). No word list of its own. */
-function namesCompanionKind(request: string): boolean {
-  return [...new Set(wordsOf(request).flatMap((word) => [word, stem(word)]))].filter((word) => word.length >= MIN_TERM_LENGTH).some((word) => [`${word}/x.ts`, `x.${word}.ts`, `x_${word}.ts`].some((probe) => isSearchable(probe) && !isModuleSource(probe)));
 }
 
 export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapResult> {
@@ -386,38 +384,44 @@ export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapRe
     const ceiling = Math.max(...behindOne.map((candidate) => candidate.score));
     if (ceiling >= floor) for (const candidate of behindOne) candidate.score *= (floor * UNDER_FLOOR) / ceiling;
   }
-  // A spec, mock or config file names the folder it sits in but is not what a question is about: its row moves to the folder's source file of the same stem, else the first source file, and is dropped when the folder has none. A request that names such a file kind keeps them.
+  // A spec, mock or config file names the folder it sits in but is not what a question is about: its row moves to the folder's source file of the same stem, else the first source file, and is dropped when the folder has none.
   const sourceIn = new Map<string, string[]>();
   const folderOf = (file: string): string => file.slice(0, file.lastIndexOf('/') + 1);
+  const entityOf = (file: string): string => folderOf(file) + file.slice(folderOf(file).length).split('.')[0]!;
   for (const file of files) if (isModuleSource(file)) sourceIn.set(folderOf(file), [...(sourceIn.get(folderOf(file)) ?? []), file]);
   const seedPaths = new Set(input.paths ?? []);
-  const aboutCompanions = namesCompanionKind(input.request ?? '');
-  for (const candidate of aboutCompanions ? [] : [...candidates.values()]) {
+  const folded: Record<string, string | null> = {};
+  for (const candidate of [...candidates.values()]) {
     if (isModuleSource(candidate.path) || seedPaths.has(candidate.path)) continue;
     candidates.delete(candidate.path);
-    const folder = folderOf(candidate.path);
-    const stem = (file: string): string => file.slice(folder.length).split('.')[0]!;
-    const siblings = sourceIn.get(folder) ?? [];
-    const target = siblings.find((file) => stem(file) === stem(candidate.path)) ?? siblings[0];
+    const siblings = sourceIn.get(folderOf(candidate.path)) ?? [];
+    const target = siblings.find((file) => entityOf(file) === entityOf(candidate.path)) ?? siblings[0];
+    folded[candidate.path] = target ?? null;
     if (target !== undefined) merge([{ ...candidate, path: target }]);
   }
   for (const file of input.exclude ?? []) candidates.delete(file);
   const ranked = [...candidates.values()];
-  const sorted = ranked.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  // Equal scores go to the file whose own name carries request words: 6545 had 83 rows tied at 4.40 and path order cut both truth files; map-bench F1 .3839 -> .3978.
+  const requestStems = new Set([...pass1, ...pass2].flatMap((term) => wordsOf(term).map(stem)).filter((word) => word.length >= MIN_TERM_LENGTH && !STOPWORDS.has(word)));
+  const named = new Map(ranked.map((candidate) => [candidate.path, namedWords(candidate.path.split('/').pop() ?? '', requestStems)]));
+  const sorted = ranked.sort((a, b) => b.score - a.score || named.get(b.path)! - named.get(a.path)! || a.path.localeCompare(b.path));
   const pool = sorted.map((candidate) => ({ ...candidate, reasons: [...candidate.reasons] }));
-  const perDirectory = new Map<string, number>();
+  const perEntity = new Map<string, number>();
   const seeds = new Set(input.paths ?? []);
-  const seedFolders = new Set([...seeds].map(folderOf));
+  const seedEntities = new Set([...seeds].map(entityOf));
   const spread = sorted.filter((candidate) => {
     if (seeds.has(candidate.path)) return true;
-    const folder = folderOf(candidate.path);
-    perDirectory.set(folder, (perDirectory.get(folder) ?? 0) + 1);
-    return perDirectory.get(folder)! <= (seedFolders.has(folder) ? MAX_PER_SEED_DIRECTORY : MAX_PER_DIRECTORY);
+    const entity = entityOf(candidate.path);
+    perEntity.set(entity, (perEntity.get(entity) ?? 0) + 1);
+    return perEntity.get(entity)! <= (seedEntities.has(entity) ? MAX_PER_SEED_ENTITY : MAX_PER_ENTITY);
   });
-  if (spread.length < sorted.length) limitations.push(`${sorted.length - spread.length} more file(s) in folders already listed`);
+  if (spread.length < sorted.length) limitations.push(`${sorted.length - spread.length} more file(s) in entities already listed`);
+  const spreadKept = new Set(spread);
+  const spreadDropped = sorted.filter((candidate) => !spreadKept.has(candidate)).map((candidate) => candidate.path);
   const scored = spread.map((candidate) => ({ ...candidate, score: Math.round(candidate.score * 100) / 100, reasons: candidate.reasons.slice(0, 2) }));
   // The list is as long as the scores say: rows far below the best are noise the reader has to wade through, and one row that stands out is the whole answer.
   const ordered = mode === 'prompt' ? scored.filter((candidate) => candidate.score >= LIST_FLOOR * (scored[0]?.score ?? 0)) : scored;
+  const floorDropped = scored.filter((candidate) => !ordered.includes(candidate)).map((candidate) => candidate.path);
   if (ordered.length < scored.length) limitations.push(`${scored.length - ordered.length} candidate(s) scored under ${Math.round(LIST_FLOOR * 100)}% of the top row are not listed`);
   await spansOf(git, ordered, [...new Set([...pass1, ...pass2, ...(input.symbols ?? [])])]);
   const head = MAP_LEGEND;
@@ -437,7 +441,7 @@ export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapRe
   const bytes = Buffer.byteLength(text);
   const reported = ordered.length === kept.length ? limitations : [...limitations, `${ordered.length - kept.length} lower-ranked candidate(s) cut to fit ${MAP_LIMIT_BYTES} bytes`];
   return {
-    mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: kept, pool, symbols, collisions, limitations: reported, omitted: ordered.length - kept.length, text, bytes,
+    mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: kept, pool, symbols, collisions, limitations: reported, omitted: ordered.length - kept.length, debug: { folded, spreadDropped, floorDropped }, text, bytes,
     entry: { mode, layers, layersSource: input.layersSource ?? 'default', terms: { pass1, pass2 }, candidates: ordered.length, limitations: reported, bytes, ...(collisions.length === 0 ? {} : { collisions }), ...(retrieved === null ? {} : { retrieved }) },
   };
 }

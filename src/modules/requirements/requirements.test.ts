@@ -6,7 +6,7 @@ import { jira, mcp, session } from '#testing/fixtures/requirements-session';
 import { contentHash } from '#util/hash';
 import { hasRequirement, requirementsIn } from './capture/has-requirement.ts';
 import { namesKey, sourceId } from '#util/issue-key';
-import { readCapture, titleOf } from './capture/capture.ts';
+import { mapTextOf, readCapture, titleOf } from './capture/capture.ts';
 import { gapsOf } from '#modules/evidence/report/report';
 import { askedKeys } from './envelope/envelope.ts';
 
@@ -174,6 +174,129 @@ describe('envelope', () => {
     }
   });
 
+  describe('a search result is keyed by the issues it returns, never by the keys its query names', () => {
+    const SEARCH = 'mcp__atlassian__searchJiraIssuesUsingJql';
+    /** The shape both getJiraIssue and the search return: issues.nodes holds one node per issue. */
+    const found = (...keys: string[]): string => JSON.stringify({ context: {}, issues: { nodes: keys.map((key) => ({ expand: '', fields: { summary: `Summary ${key}`, description: `Body of ${key}` }, id: key.replace(/\D/g, ''), key, self: '', webUrl: '' })), pageInfo: { hasNextPage: false }, webUrl: '' } });
+    const search = (s: Awaited<ReturnType<typeof session>>, jql: string, text: string) => s.captureAll(SEARCH, mcp(text), { input: { jql, cloudId: 'x.atlassian.net' }, asked: [TICKET] });
+    const rows = async (s: Awaited<ReturnType<typeof session>>) => (await s.fx.kinds(s.task, 'requirement')).map((row) => [row['key'], row['relation']]);
+    const ticketText = async (s: Awaited<ReturnType<typeof session>>) => (await readCapture(s.fx.runtime.fs, s.dir, TICKET, null))?.content;
+    const readTicket = (s: Awaited<ReturnType<typeof session>>) => s.captureAll(GET, mcp(jira('ORD-17')), { input: { issueIdOrKey: 'ORD-17' }, asked: [TICKET] });
+
+    it('a search naming the asked ticket leaves its capture whole and links the children it returns, and the envelope holds all three', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await search(s, 'parent = ORD-17 OR key in (ORD-18, ORD-19)', found('ORD-18', 'ORD-19'));
+        assert.equal(await ticketText(s), jira('ORD-17'));
+        assert.deepEqual(await rows(s), [[TICKET, 'asked'], ['ORD-18', 'linked'], ['ORD-19', 'linked']]);
+        const result = await s.normalize();
+        assert.ok(result.state === 'ok');
+        assert.deepEqual(result.sources.map((source) => source.key).sort(), ['ORD-18', 'ORD-19', TICKET]);
+        assert.deepEqual(result.missingAsked, []);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('during fetch a search that does not name the asked key still links the issues it returns', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await search(s, 'key in (ORD-18, ORD-19)', found('ORD-18', 'ORD-19'));
+        assert.deepEqual(await rows(s), [['ORD-18', 'linked'], ['ORD-19', 'linked']]);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('after the fetch step the same search saves nothing', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await s.fx.engine.advance({ task: s.task, cause: 'route-next', scratchpadDir: s.fx.scratchpad });
+        await search(s, 'key in (ORD-18, ORD-19)', found('ORD-18', 'ORD-19'));
+        assert.deepEqual(await rows(s), [[TICKET, 'asked']]);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('a search returning the asked item and a child leaves the asked capture as read and links the child', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await search(s, 'key = ORD-17 OR parent = ORD-17', found('ORD-17', 'ORD-18'));
+        assert.equal(await ticketText(s), jira('ORD-17'));
+        assert.deepEqual(await rows(s), [[TICKET, 'asked'], ['ORD-18', 'linked']]);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('a search naming the asked key that returns no issues, or prose, saves nothing and keeps the asked capture', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await search(s, 'parent = ORD-17', JSON.stringify({ context: {}, issues: { nodes: [], pageInfo: {} } }));
+        await search(s, 'parent = ORD-17', 'No issues matched parent = ORD-17');
+        assert.equal(await ticketText(s), jira('ORD-17'));
+        assert.deepEqual(await rows(s), [[TICKET, 'asked']]);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('an issue under a wrapper object that lists subtasks is read whole as the asked capture, outside fetch too (the subtasks are not split off)', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await s.fx.engine.advance({ task: s.task, cause: 'route-next', scratchpadDir: s.fx.scratchpad });
+        const body = JSON.stringify({ issue: { key: 'ORD-17', fields: { summary: 'S', subtasks: [{ key: 'ORD-18' }, { key: 'ORD-19' }] } } });
+        await s.captureAll(GET, mcp(body), { input: { issueIdOrKey: 'ORD-17' }, asked: [TICKET] });
+        assert.deepEqual(await rows(s), [[TICKET, 'asked'], [TICKET, 'asked']]);
+        assert.equal(await ticketText(s), body);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('a one-node search for the asked ticket does not replace its direct read', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        await readTicket(s);
+        await search(s, 'key = ORD-17', found('ORD-17'));
+        assert.equal(await ticketText(s), jira('ORD-17'));
+        assert.deepEqual(await rows(s), [[TICKET, 'asked']]);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('a one-node search for the asked ticket with no earlier capture is saved as the asked source', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        const text = found('ORD-17');
+        await search(s, 'key = ORD-17', text);
+        assert.deepEqual(await rows(s), [[TICKET, 'asked']]);
+        assert.equal(await ticketText(s), text);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+
+    it('a plain issue whose fields list subtasks is one capture under the asked key, whole', async () => {
+      const s = await session({ skill: 'investigate', requirements: [TICKET] });
+      try {
+        const body = jira('ORD-17', { subtasks: [{ key: 'ORD-18', fields: { summary: 'a' } }, { key: 'ORD-19', fields: { summary: 'b' } }] });
+        await s.captureAll(GET, mcp(body), { input: { issueIdOrKey: 'ORD-17' }, asked: [TICKET] });
+        assert.deepEqual(await rows(s), [[TICKET, 'asked']]);
+        assert.equal(await ticketText(s), body);
+      } finally {
+        await s.fx.dispose();
+      }
+    });
+  });
+
   it('a failed asked fetch plus an unrelated page read leaves the requirement not captured', async () => {
     const s = await session({ skill: 'investigate', requirements: [TICKET] });
     try {
@@ -279,5 +402,44 @@ describe('titleOf', () => {
     assert.equal(titleOf(JSON.stringify({ results: [{ id: '9', title: 'Orders page' }] }), 'p'), 'Orders page');
     assert.equal(titleOf('plain prose, not JSON', 'ORD-17'), 'ORD-17');
     assert.equal(titleOf('{"fields":{"summary":"  "}}', 'ORD-17'), 'ORD-17');
+  });
+});
+
+const nested = (key: string, summary: string, description: string | null, extra: Record<string, unknown> = {}): string => JSON.stringify({ key, fields: { parent: { fields: { summary: 'PARENT-SUMMARY' } }, issuetype: { description: 'ISSUETYPE-DESC' }, status: { description: 'STATUS-DESC' }, summary, description, ...extra } });
+
+describe('mapTextOf', () => {
+  it('an own summary and description win over nested parent, issuetype and status ones', () => {
+    assert.equal(titleOf(nested('VS-1', 'Own title', 'Own body'), 'VS-1'), 'Own title');
+    assert.equal(mapTextOf(nested('VS-1', 'Own title', 'Own body'), 'Own title'), 'Own title\nOwn body');
+  });
+
+  it('an asked issue and a linked child each reduce to title and description, joined', () => {
+    const sources = [nested('VS-1', 'Asked', 'Asked body'), nested('VS-2', 'Child', 'Child body')];
+    assert.equal(sources.map((content) => mapTextOf(content, titleOf(content, 'k'))).join('\n'), 'Asked\nAsked body\nChild\nChild body');
+  });
+
+  it('a typed request and prose are unchanged', () => {
+    assert.equal(mapTextOf('where is the cart total computed?', 'request'), 'request\nwhere is the cart total computed?');
+  });
+
+  it('JSON with no description gives the title only', () => {
+    assert.equal(mapTextOf(JSON.stringify({ key: 'VS-1', fields: { issuetype: { description: 'ITYPE' }, summary: 'Only title', description: null } }), 'Only title'), 'Only title');
+  });
+
+  it('a Confluence page gives its title and its storage body as text', () => {
+    assert.equal(mapTextOf(JSON.stringify({ title: 'Orders', body: { storage: { value: '<p>Rules</p>' } } }), 'Orders'), 'Orders\nRules');
+  });
+
+  it('a Jira REST v3 description in ADF reaches the map as text', () => {
+    const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Total is the sum.' }] }] };
+    assert.equal(mapTextOf(JSON.stringify({ fields: { summary: 'Cart', description: adf } }), 'Cart'), 'Cart\nTotal is the sum.');
+  });
+
+  it('a GitHub or GitLab issue gives its title and string body', () => {
+    assert.equal(mapTextOf(JSON.stringify({ title: 'Fix cart', body: 'GitHub body text' }), 'Fix cart'), 'Fix cart\nGitHub body text');
+  });
+
+  it('JSON with no summary or title keeps the raw capture after the key', () => {
+    assert.equal(mapTextOf('{"id":7,"note":"x"}', 'ORD-17'), 'ORD-17\n{"id":7,"note":"x"}');
   });
 });
