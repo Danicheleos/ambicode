@@ -188,8 +188,8 @@ A part of the brief stays under 32 KB, what one `Read` returns without cutting. 
 requirements, discussions, policy rules and conventions first, then the diff. A larger diff
 continues in `brief-2.md`, `brief-3.md` and so on, split at file or hunk boundaries, and the
 related files follow. The work file names every part and tells the reviewer to read all of them in
-order. The diff is never cut for size. The related files are path lines with the reason the search
-map listed them, never their content; the reviewer reads the ones it needs. Every related file,
+order. The diff is never cut for size. The related files are path lines saying where each sits (next to
+a changed file, or elsewhere), never their content; the reviewer reads the ones it needs. Every related file,
 test file, discussion and commit is listed whole.
 
 Check results reach it as one line per check: passed, or FAILED with the exit code, the byte size
@@ -278,9 +278,11 @@ beside them; nothing is overwritten. A standalone `/ambicode:review` is named af
 The task is named by the first `--requirement` you pass — a ticket is what
 the work is called in Jira, in the branch and in the merge request, so it is
 the name a person guesses first. With no requirement, `--task <slug>` names
-it, and the authoring skills mint that slug as a short kebab of the request
-plus a timestamp (`raise-upload-limit_2026-09-23T10-15`). Both directories use
-the same slug. The whole `.ambicode/` folder is gitignored.
+it, and a start without `--task` mints the slug from the request: its issue
+key lowercased, else a kebab of the text capped at 48 characters
+(`raise-upload-limit`), or `task-<hash8>` when the text has no Latin letters
+or digits. A start with the same words reuses the directory. Both directories
+use the same slug. The whole `.ambicode/` folder is gitignored.
 
 ## Review input limits
 

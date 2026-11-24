@@ -5,6 +5,7 @@ import type { GuardInput, GuardState } from '../types/guard.ts';
 import { isAbsolute, normalize } from './paths.ts';
 import { noteSaveReason, RUN_DIR } from './rules/notes.ts';
 import { repositoryAsk, USER_DECIDES } from './rules/repository.ts';
+import { recordedTestRefusal } from './rules/implementer.ts';
 import { answererRefusal } from './rules/reviewer.ts';
 
 type Decision = Record<string, unknown>;
@@ -100,12 +101,16 @@ function bashDecision(command: string, cwd: string | undefined, pluginRoot: stri
   return decide('ask', [...asks].map(([reason, hint]) => (hint === null ? reason : `${reason} ${USER_DECIDES}`)).join(' '));
 }
 
-function fileDecision(input: GuardInput, pluginRoot: string): Decision {
+function fileDecision(input: GuardInput, pluginRoot: string, state: GuardState | undefined): Decision {
   const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
   if (typeof file !== 'string' || file === '') return {};
   const target = normalize(file, nonEmpty(input.cwd) ?? undefined);
   const refusal = typeof input.agent_type === 'string' ? answererRefusal(input.agent_type, input.tool_name, target) : undefined;
   if (refusal !== undefined) return refusal === null ? {} : decide('deny', refusal);
+  const recorded = typeof input.agent_type === 'string' && state !== undefined
+    ? recordedTestRefusal(input.agent_type, target, () => state.tests(nonEmpty(input.scratchpad_dir), nonEmpty(input.session_id)).map((path) => normalize(path)), () => normalize(state.resolve(target)))
+    : undefined;
+  if (recorded !== undefined) return decide('deny', recorded);
   return RUN_DIR.test(target) ? decide('deny', noteSaveReason(pluginRoot)) : {};
 }
 
@@ -131,7 +136,7 @@ export function guardDecision(input: GuardInput, pluginRoot = '${CLAUDE_PLUGIN_R
   const scratchpad = nonEmpty(input.scratchpad_dir);
   const session = nonEmpty(input.session_id);
   const headless = state !== undefined && (scratchpad !== null || session !== null) && state.headless(scratchpad, session);
-  const decision = file ? fileDecision(input, pluginRoot) : bashDecision(command as string, nonEmpty(input.cwd) ?? undefined, pluginRoot, headless);
+  const decision = file ? fileDecision(input, pluginRoot, state) : bashDecision(command as string, nonEmpty(input.cwd) ?? undefined, pluginRoot, headless);
   const asked = (decision['hookSpecificOutput'] as { permissionDecision?: string } | undefined)?.permissionDecision === 'ask';
   return asked && headless ? headlessDeny(decision) : decision;
 }

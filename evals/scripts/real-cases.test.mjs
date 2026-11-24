@@ -456,3 +456,34 @@ describe('investigate cases of a suite file: question prompt, read-only tools, a
     assert.doesNotMatch(read(root('bare'), 'scaffold.sh'), /\.ambicode/);
   });
 });
+
+describe('a case that keeps a check: `checks` and `scaffoldExtra` in the case data', () => {
+  const kept = { ...FIXTURE[1], name: 'task-real-keeps', slug: 'rl-keeps', checks: ['test'], scaffoldExtra: { afterArchive: ['# deps', "cp -R '/bench/r1/node_modules' node_modules"], beforeInit: ['# setup', "echo patched > setup.ts"] } };
+  const plain = { ...FIXTURE[1], name: 'task-real-plain', slug: 'rl-plain' };
+  const evalsDir = mkdtempSync(path.join(tmpdir(), 'real-keeps-'));
+  writeReal({ evalsDir, sources, cases: [kept, plain], tag: SUITE_TAG });
+  const dirOf = (name, arm) => path.join(evalsDir, arm, SUITE_TAG, `${String([kept, plain].flatMap(variantsOf).findIndex((v) => v.name === name) + 1).padStart(2, '0')}-${name}`);
+  const body = (name, arm) => read(dirOf(name, arm), 'prompt.md').replace(/^---[\s\S]*?---\n\n/, '').trim();
+
+  it('the plugin scaffold keeps the test check, runs the extra lines after the archive and before git init, in both arms for the extras', () => {
+    for (const arm of ['cases', 'bare']) {
+      const script = read(dirOf('task-real-keeps', arm), 'scaffold.sh');
+      assert.ok(script.indexOf('archive --format=tar') < script.indexOf("cp -R '/bench/r1/node_modules' node_modules\n"), arm);
+      assert.ok(script.indexOf("cp -R '/bench/r1/node_modules'") < script.indexOf('git init -q') && script.indexOf('echo patched > setup.ts') < script.indexOf('git init -q'), arm);
+    }
+    assert.match(read(dirOf('task-real-keeps', 'cases'), 'scaffold.sh'), /config-checks-off\.mjs'? --keep 'test' \.ambicode\/config\.yaml/);
+  });
+
+  it('the prompt of both arms has no no-runs sentence', () => {
+    assert.equal(body('task-real-keeps', 'cases'), `/ambicode:task --task rl-keeps --headless ${FIXTURE[1].prompt}`);
+    assert.equal(body('task-real-keeps', 'bare'), FIXTURE[1].prompt);
+  });
+
+  it('a case without them renders as before: every check off, no extra line, the sentence', () => {
+    const script = read(dirOf('task-real-plain', 'cases'), 'scaffold.sh');
+    assert.match(script, /config-checks-off\.mjs'? \.ambicode\/config\.yaml/);
+    assert.doesNotMatch(script + read(dirOf('task-real-plain', 'bare'), 'scaffold.sh'), /--keep|node_modules|# deps/);
+    assert.equal(body('task-real-plain', 'cases'), `/ambicode:task --task rl-plain --headless ${FIXTURE[1].prompt} ${NO_RUNS}`);
+    assert.equal(body('task-real-plain', 'bare'), `${FIXTURE[1].prompt}\n\n${NO_RUNS}`);
+  });
+});

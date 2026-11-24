@@ -126,7 +126,8 @@ describe('delivery of the read step', () => {
   const link = (id) => hook(`Read /r/.ambicode/tasks/t/steps/step-${id}.md whole now: it is this step (321 bytes).`);
   // Claude Code's Read result: one string, every line behind its number and a tab; the file starts with the step file's comment line.
   const read = (text) => `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu', content: ['<!-- ambicode step: x/y, task t, 9 bytes -->', ...text.split('\n')].map((row, at) => `${at + 1}\t${row}`).join('\n') }] } })}\n`;
-  const STEP = '[ambicode] investigate \u00b7 task t \u00b7 step read (4/5)\nNow: read\n## map\n{"candidates":[["a.ts",1,[]]]}';
+  const LIST = 'Map: legend\nRead (1 files, one Read call each, in one turn, at the lines listed):\na.ts:1-3';
+  const STEP = `[ambicode] investigate \u00b7 task t \u00b7 step read (4/5)\nNow: read\n## map\n${LIST}`;
 
   it('reports map, candidates and length from the Read of the linked step file; a spill reference is reported as spilled', () => {
     const inline = deliveryOf([hook('# contract') + link('read') + read(STEP)]);
@@ -136,7 +137,7 @@ describe('delivery of the read step', () => {
     assert.equal(spilled.status, 'spilled');
     assert.equal(spilled.spill, true);
     assert.equal(deliveryOf([link('read') + read('[ambicode] investigate \u00b7 step read\nno map here')]).map, false);
-    const empty = deliveryOf([link('read') + read('[ambicode] investigate \u00b7 task t \u00b7 step read (4/5)\n## map\n{"candidates":[]}\nThe map found no files for this request; search the repository yourself with your own tools.')]);
+    const empty = deliveryOf([link('read') + read('[ambicode] investigate \u00b7 task t \u00b7 step read (4/5)\n## map\nMap: legend\nThe map found no files for this request; search the repository yourself with your own tools.')]);
     assert.deepEqual([empty.status, empty.map, empty.candidates], ['delivered', true, false], 'an empty map is a map section without candidates');
   });
 
@@ -152,7 +153,7 @@ describe('delivery of the read step', () => {
   it('finds the map at the step the route definition delivers it in: plan reads it at draft, a re-delivery without the map does not hide it', () => {
     assert.ok(mapStepsOf().has('investigate/read') && mapStepsOf().has('plan/draft'));
     assert.ok(!mapStepsOf().has('task/change'), 'a step with a work file carries no map in the hook text');
-    const draft = '[ambicode] plan \u00b7 task t \u00b7 step draft (3/6)\nNow: draft\n## map\n{"candidates":[1]}';
+    const draft = `[ambicode] plan \u00b7 task t \u00b7 step draft (3/6)\nNow: draft\n## map\n${LIST}`;
     assert.deepEqual(deliveryOf([hook('# contract') + link('draft') + read(draft)]), { status: 'delivered', chars: draft.length, map: true, candidates: true, spill: false });
     assert.equal(deliveryOf([link('plan-check') + read('[ambicode] plan \u00b7 task t \u00b7 step plan-check\n## map')]).status, 'absent');
   });
@@ -179,7 +180,7 @@ describe('delivery of the read step', () => {
 
   it('harvest labels a chain plan-stage case (task-real-...-chain-plan) by the plan route, a chain task-stage case by the task route', () => {
     // Ledger of the 2026-11-12 run: {"step":"draft","status":"delivered","channel":"hook","file":".../steps/step-draft.md"}; the transcript holds that link and the model's Read.
-    const draft = '[ambicode] plan · task t · step draft (3/6)\nNow: draft\n## map\n{"candidates":[1]}';
+    const draft = `[ambicode] plan · task t · step draft (3/6)\nNow: draft\n## map\n${LIST}`;
     const transcript = hook('Read /r/.ambicode/tasks/t/steps/step-draft.md whole now: it is this step (8329 bytes).') + read(draft);
     const tmp = mkdtempSync(path.join(tmpdir(), 'evals-chain-'));
     try {

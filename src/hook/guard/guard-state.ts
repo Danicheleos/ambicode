@@ -1,8 +1,8 @@
 // node:fs only: the guard bundle may read bounded state files and nothing else (see guard.ts).
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { GUARD_STATE_DIR_NAME, HEADLESS_FILE, type GuardState } from '../types/guard.ts';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
+import { GUARD_STATE_DIR_NAME, HEADLESS_FILE, TESTS_FILE, TESTS_READ_BYTES, type GuardState } from '../types/guard.ts';
 
 // Opening a FIFO without a writer would block the hook; non-blocking, it opens at once and fstat rejects it.
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
@@ -34,12 +34,34 @@ function bounded(file: string, limit: number): string | null {
   }
 }
 
-export const fsGuardState: GuardState = {
-  headless(scratchpadDir: string | null, sessionId: string | null) {
-    if (scratchpadDir !== null && bounded(`${scratchpadDir}/${GUARD_STATE_DIR_NAME}/${HEADLESS_FILE}`, 0) !== null) return true;
-    if (sessionId === null) return false;
-    // hook-state.ts hookStateBaseDir: 'sha256:' + 32 hex of the session id, stripped to [a-z0-9].
-    const key = `sha256${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}`;
-    return bounded(`${tmpdir()}/${GUARD_STATE_DIR_NAME}/${key}/${HEADLESS_FILE}`, 0) !== null;
+/** The marker in the scratchpad, else in the temporary-directory fallback of the session; hook-state.ts hookStateBaseDir: 'sha256:' + 32 hex of the session id, stripped to [a-z0-9]. */
+const markerFiles = (name: string, scratchpadDir: string | null, sessionId: string | null): string[] => [
+  ...(scratchpadDir === null ? [] : [`${scratchpadDir}/${GUARD_STATE_DIR_NAME}/${name}`]),
+  ...(sessionId === null ? [] : [`${tmpdir()}/${GUARD_STATE_DIR_NAME}/sha256${createHash('sha256').update(sessionId).digest('hex').slice(0, 32)}/${name}`]),
+];
+
+const real = (file: string): string | null => {
+  try {
+    return realpathSync(file);
+  } catch {
+    return null;
   }
+};
+
+export const fsGuardState: GuardState = {
+  resolve(file) {
+    const whole = real(file);
+    if (whole !== null) return whole;
+    const at = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+    const parent = at <= 0 ? null : real(file.slice(0, at));
+    return parent === null ? file : `${parent}/${file.slice(at + 1)}`;
+  },
+  headless: (scratchpadDir, sessionId) => markerFiles(HEADLESS_FILE, scratchpadDir, sessionId).some((file) => bounded(file, 0) !== null),
+  tests(scratchpadDir, sessionId) {
+    for (const file of markerFiles(TESTS_FILE, scratchpadDir, sessionId)) {
+      const text = bounded(file, TESTS_READ_BYTES);
+      if (text !== null) return text.split('\n').filter((line) => line !== '');
+    }
+    return [];
+  },
 };

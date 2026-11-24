@@ -9,13 +9,13 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
 /** The saved message is a link, not a preview: a quoted start made the reader skip the file. */
 const link = (body: string, file: string): string[] => [`  Final message: ${file} (${Buffer.byteLength(body)} bytes)`];
 
-/** The task's state for a person, from the ledger and the files it names: what was planned, what each iteration ended as, and what is not verified. */
-export async function renderSummary(task: string, entries: readonly LedgerEntry[], read: (file: string) => Promise<string | null>): Promise<string> {
+/** The task's state for a person, from the ledger and the files it names: what was planned, what each iteration ended as, and what is not verified. `current` drops the entries a later revise superseded; the harness knows the routes, so it passes it. */
+export async function renderSummary(task: string, entries: readonly LedgerEntry[], read: (file: string) => Promise<string | null>, current: (entry: LedgerEntry) => boolean = () => true): Promise<string> {
   const chains = entries.filter((entry) => entry.kind === 'route').map((head) => buildChain(entries, head));
   const iterationOf = (chain: Chain): number | null => Number(chain.entries.find((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['iteration'] !== undefined)?.['iteration']) || null;
   const endOf = (chain: Chain): string => {
     const exit = exitOf(chain);
-    return exit === null ? 'open' : `${exit['reason']}${typeof exit['detail'] === 'string' ? ` (${exit['detail']})` : ''}`;
+    return exit === null ? 'open' : `${exit['reason']}${typeof exit['detail'] === 'string' ? ` (${exit['detail']})` : ''}${Array.isArray(exit['unanswered']) ? `, unanswered: ${exit['unanswered'].join(', ')}` : ''}`;
   };
   const worked = (chain: Chain): boolean => chain.entries.some((entry) => WORK.includes(entry.kind));
   // A restart the model stopped at once must not replace the run before it; a lone one still shows, so its gaps do too.
@@ -51,7 +51,7 @@ export async function renderSummary(task: string, entries: readonly LedgerEntry[
     return print === undefined ? [] : [`${text(print['question']).replace(/\[ambicode gate [^\]]*\]/, '').trim().split('\n')[0]} → ${text(entry['answer'])}`];
   }));
 
-  const gaps = [...rows.map(([, chain]) => chain), ...others].flatMap((chain) => gapsOf(chain.entries));
+  const gaps = [...rows.map(([, chain]) => chain), ...others].flatMap((chain) => gapsOf(chain.entries, current));
   const unformatted = entries.some((entry) => entry.kind === 'format' && entry['outcome'] === 'unconfigured');
   const inits = entries.filter((entry) => entry.kind === 'init');
 
@@ -59,8 +59,9 @@ export async function renderSummary(task: string, entries: readonly LedgerEntry[
     const start = chain.entries.find((entry) => entry.kind === 'step' && entry['step'] === 'start');
     const total = start?.['iterations'];
     const through = Number(start?.['through']);
-    const files = [...new Set(chain.entries.filter((entry) => entry.kind === 'check').flatMap((entry) => (Array.isArray(entry['files']) ? entry['files'] : []).map(String)))];
-    const checks = checkFacts(chain.entries).filter((line) => line !== 'no formatter configured');
+    const touched = (chain.entries.findLast((entry) => entry.kind === 'worker' && entry['worker'] === 'test-removal')?.['summary'] as { touched?: unknown } | undefined)?.touched;
+    const files = Array.isArray(touched) ? touched.map(String) : [];
+    const checks = checkFacts(chain.entries, current).filter((line) => line !== 'no formatter configured');
     const review = reviewFact(chain.entries);
     return [
       `- ${through > n ? `Iterations ${n}-${through}` : `Iteration ${n}`} of ${String(total)}${titles.has(n) ? ` (${titles.get(n)})` : ''}: ${endOf(chain)}`,

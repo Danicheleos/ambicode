@@ -131,7 +131,12 @@ export const MODULE_HANDLERS: Readonly<Record<string, Handler>> = {
     const all = read.state === 'ok' ? read.entries : [];
     // Investigating again starts from the code, not from its own earlier report; plan and task build on it.
     const investigation = !reviewing && input.view.skill !== 'investigate' ? await investigationOf(input, all) : null;
-    const brief = !reviewing && input.view.skill === 'task' ? withoutIterationHeadings((await briefOf(input, all)).brief) : undefined;
+    let brief: string | undefined;
+    try {
+      brief = !reviewing && input.view.skill === 'task' ? withoutIterationHeadings((await briefOf(input, all)).brief) : undefined;
+    } catch (error) {
+      return failed(error);
+    }
     const seedText = review?.text ?? brief ?? investigation?.text ?? null;
     const files = seedText === null ? [] : await git.listFiles(null);
     // The map searches each source's title and description, not the raw tracker JSON; the envelope and review evidence keep the raw capture.

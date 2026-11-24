@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { guardDecision } from './guard-core.ts';
 import { fsGuardState } from './guard-state.ts';
-import { GUARD_STATE_DIR_NAME, HEADLESS_FILE, type GuardInput } from '../types/guard.ts';
-import { HEADLESS_FILE as ROUTE_HEADLESS_FILE } from '#harness/session/active-route';
+import { GUARD_STATE_DIR_NAME, HEADLESS_FILE, TESTS_FILE, TESTS_READ_BYTES, type GuardInput } from '../types/guard.ts';
+import { HEADLESS_FILE as ROUTE_HEADLESS_FILE, TESTS_FILE as ROUTE_TESTS_FILE, TESTS_READ_BYTES as ROUTE_TESTS_READ_BYTES } from '#harness/session/active-route';
 import { HOOK_STATE_DIR_NAME } from '#types/platform/claude';
 
 type Output = { hookSpecificOutput?: { permissionDecision: string; permissionDecisionReason: string } };
@@ -285,7 +285,7 @@ describe('note save and promote pass in any segment, with any prefix and quoting
 
 // An interpreter's writes are invisible to the parser; the ledger answer line is the human's consent, so it must not be appendable unseen.
 describe('an interpreter that names the run directory is not allowed silently', () => {
-  const route = (headless: boolean) => ({ headless: () => headless });
+  const route = (headless: boolean) => ({ headless: () => headless, tests: () => [], resolve: (file: string) => file });
   const headlessRun = (command: string) =>
     guardDecision({ hook_event_name: 'PreToolUse', tool_name: 'Bash', scratchpad_dir: '/s', tool_input: { command } }, '/p', route(true)) as Output;
   const appenders = [
@@ -352,19 +352,20 @@ describe('the task-directory message names a command that runs as written', () =
   });
   it('02-G1: names the kinds note save accepts', () => {
     const out = bash('echo x > .ambicode/tasks/T/n.md');
-    assert.match(out.hookSpecificOutput!.permissionDecisionReason, /note save --task <slug> --kind investigation\|notes\|result\|report`/);
+    assert.match(out.hookSpecificOutput!.permissionDecisionReason, /note save --task <slug> --kind investigation\|notes\|result`/);
   });
 });
 const roots: string[] = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
 
-/** One scratchpad; a session in `headless` has the marker a live headless route leaves. */
-function fixture(headless: string[] = []) {
+/** One scratchpad; a session in `headless` has the marker a live headless route leaves, and `tests` are the paths the tests marker holds. */
+function fixture(headless: string[] = [], tests: string[] = []) {
   const root = mkdtempSync(path.join(tmpdir(), 'ambicode-guard-'));
   roots.push(root);
   const scratch = path.join(root, 'scratch');
   mkdirSync(path.join(scratch, HOOK_STATE_DIR_NAME), { recursive: true });
   for (const session of headless) writeFileSync(path.join(scratch, HOOK_STATE_DIR_NAME, HEADLESS_FILE), '');
+  if (tests.length > 0) writeFileSync(path.join(scratch, HOOK_STATE_DIR_NAME, TESTS_FILE), `${tests.join('\n')}\n`);
   return { scratch };
 }
 
@@ -387,9 +388,66 @@ describe('the headless marker', () => {
 });
 
 describe('the guard state reader', () => {
-  it('uses the hook state directory and headless file names the CLI uses', () => {
+  it('uses the hook state directory, headless file and tests file names the CLI uses', () => {
     assert.equal(GUARD_STATE_DIR_NAME, HOOK_STATE_DIR_NAME);
     assert.equal(HEADLESS_FILE, ROUTE_HEADLESS_FILE);
+    assert.equal(TESTS_FILE, ROUTE_TESTS_FILE);
+    assert.equal(TESTS_READ_BYTES, ROUTE_TESTS_READ_BYTES);
+  });
+
+  it('reads the recorded test paths from the tests marker, one per line; no marker or no scratchpad reads none', () => {
+    const { scratch } = fixture([], ['/repo/src/a.spec.ts', '/repo/src/b.spec.ts']);
+    assert.deepEqual(fsGuardState.tests(scratch, null), ['/repo/src/a.spec.ts', '/repo/src/b.spec.ts']);
+    assert.deepEqual(fsGuardState.tests(path.join(scratch, 'elsewhere'), null), []);
+    assert.deepEqual(fsGuardState.tests(null, null), []);
+    assert.deepEqual(fsGuardState.tests(fixture().scratch, null), []);
+  });
+});
+
+describe('the implementer may not edit the tests the tests step recorded red', () => {
+  const RECORDED = '/repo/src/orders.spec.ts';
+  const call = (scratch: string, tool_name: string, file_path: string, agent_type?: string, cwd?: string) =>
+    guardDecision({ hook_event_name: 'PreToolUse', session_id: 'A', scratchpad_dir: scratch, tool_name, tool_input: { file_path }, ...(agent_type === undefined ? {} : { agent_type }), ...(cwd === undefined ? {} : { cwd }) }, '/p', fsGuardState) as Output;
+
+  it('denies the implementer every file tool on a recorded path, plugin-named or not, with the reason', () => {
+    const { scratch } = fixture([], [RECORDED]);
+    for (const agent of ['ambicode:implementer', 'implementer']) {
+      for (const tool of ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']) {
+        const out = call(scratch, tool, RECORDED, agent);
+        assert.equal(decisionOf(out), 'deny', `${agent} ${tool}`);
+        assert.match(out.hookSpecificOutput!.permissionDecisionReason, /`\/repo\/src\/orders\.spec\.ts` is a test the tests step recorded red.*A test that looks wrong goes under Gaps/);
+      }
+    }
+    assert.equal(decisionOf(call(scratch, 'Edit', 'src/../src/orders.spec.ts', 'ambicode:implementer', '/repo')), 'deny', 'a relative or dotted spelling of the same file');
+  });
+
+  it('allows another path for the implementer, and the recorded one for the test-writer, the main session and an implementer with no marker', () => {
+    const { scratch } = fixture([], [RECORDED]);
+    assert.deepEqual(call(scratch, 'Edit', '/repo/src/orders.ts', 'ambicode:implementer'), {});
+    assert.deepEqual(call(scratch, 'Edit', '/repo/src/orders.spec.ts.bak', 'ambicode:implementer'), {});
+    for (const agent of ['ambicode:test-writer', 'implementer-extra', undefined]) assert.deepEqual(call(scratch, 'Edit', RECORDED, agent), {}, String(agent));
+    assert.deepEqual(call(fixture().scratch, 'Edit', RECORDED, 'ambicode:implementer'), {});
+  });
+
+  it('denies a recorded path reached through a symlink: the marker holds the realpath, the tool call the link, for an existing file and for a new one in an existing directory', () => {
+    const real = realpathSync(mkdtempSync(path.join(tmpdir(), 'ambicode-guard-link-')));
+    roots.push(real);
+    const link = `${real}-link`;
+    symlinkSync(real, link);
+    roots.push(link);
+    mkdirSync(path.join(real, 'src'));
+    writeFileSync(path.join(real, 'src', 'old.spec.ts'), 'x');
+    const { scratch } = fixture([], [path.join(real, 'src', 'old.spec.ts'), path.join(real, 'src', 'new.spec.ts')]);
+    for (const name of ['old.spec.ts', 'new.spec.ts']) {
+      assert.equal(decisionOf(call(scratch, 'Write', path.join(link, 'src', name), 'ambicode:implementer')), 'deny', name);
+      assert.deepEqual(call(scratch, 'Write', path.join(link, 'src', name), 'ambicode:test-writer'), {}, name);
+    }
+    assert.deepEqual(call(scratch, 'Write', path.join(link, 'src', 'other.ts'), 'ambicode:implementer'), {});
+  });
+
+  it('leaves the reviewer rule as it was: the reviewer is still refused a source file, recorded or not', () => {
+    const { scratch } = fixture([], [RECORDED]);
+    assert.match(call(scratch, 'Write', '/repo/src/a.ts', 'ambicode:reviewer').hookSpecificOutput!.permissionDecisionReason, /reviewer writes only/);
   });
 });
 describe('the built guard entry', () => {
@@ -440,7 +498,7 @@ describe('the built guard entry', () => {
 
 describe('an active route shapes the decision', () => {
   const P = 'O=.ambicode/x; ';
-  const route = (headless: boolean) => ({ headless: () => headless });
+  const route = (headless: boolean) => ({ headless: () => headless, tests: () => [], resolve: (file: string) => file });
   const run = (command: string, headless: boolean) =>
     guardDecision({ hook_event_name: 'PreToolUse', tool_name: 'Bash', scratchpad_dir: '/s', tool_input: { command } }, '/p', route(headless)) as Output;
 

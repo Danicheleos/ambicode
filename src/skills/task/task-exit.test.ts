@@ -9,7 +9,6 @@ type Fixture = Awaited<ReturnType<typeof taskFixture>>;
 
 const PLAN = '.ambicode/tasks/ord-7/plan.md';
 const TWO = '# Plan\n\n## Iteration 1\nAdd the guard.\n\n## Iteration 2\nSeed the reduce.\n';
-const SKIP = 'skip — verification incomplete';
 
 async function withTask(body: (t: Fixture) => Promise<void>): Promise<void> {
   const t = await taskFixture();
@@ -45,7 +44,7 @@ describe('route exit: steps/ and summary.md', () => {
   it('done: steps/ is gone and summary.md lists routes, iteration status and checks', async () => {
     await withTask(async (t) => {
       await toOffer(t);
-      await t.hook('review-offer', SKIP);
+      await t.review([]);
       await t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad }, { repositoryRoot: t.fx.repo.root, where: '.' });
       assert.deepEqual(await stepFiles(t), []);
       const text = await summary(t);
@@ -57,31 +56,29 @@ describe('route exit: steps/ and summary.md', () => {
     });
   });
 
-  it('the final message must state the skipped end checks; once it does it is saved as the result and shown in summary.md', async () => {
+  it('the route ends at its review with the report as the summary\'s final message: the pointer line blocks nothing and saves no second copy', async () => {
     await withTask(async (t) => {
       await toOffer(t);
-      await t.hook('review-offer', SKIP);
-      const stop = (message: string) => t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad, last_assistant_message: message }, { repositoryRoot: t.fx.repo.root, where: '.' });
-      const blocked = await stop('# Task report\n**Done**\n- src/a.ts:1 guard the empty list.\nChecks\n- app/unit: passed');
-      assert.equal(blocked?.decision, 'block');
-      assert.match(blocked?.reason ?? '', /- checks skipped: app\/typecheck — verification incomplete\n- Stopped during the end checks: check forbidden \(1\)$/);
-      assert.equal((await t.kinds('exit')).length, 0, 'the route stays open until the corrected message');
-      await stop('# Task report\n**Done**\n- src/a.ts:1 guard the empty list.\nNot verified\n- checks skipped: app/typecheck — verification incomplete\n- Stopped during the end checks: check forbidden (1)');
+      await t.review([]);
       assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
+      const stop = (message: string) => t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad, last_assistant_message: message }, { repositoryRoot: t.fx.repo.root, where: '.' });
+      assert.notEqual((await stop('Task report: .ambicode/tasks/ord-7/report.md'))?.decision, 'block');
+      assert.deepEqual((await t.kinds('note')).filter((entry) => entry['note'] === 'result'), []);
       const text = await summary(t);
-      assert.match(text, /^- Iteration 1 of 2: done\n {2}Final message: \.ambicode\/tasks\/ord-7\/result_\S+\.md \(\d+ bytes\)$/m);
+      assert.match(text, /^- Iteration 1 of 2: done\n {2}Final message: \.ambicode\/tasks\/ord-7\/report\.md \(\d+ bytes\)$/m);
       assert.equal(text.match(/checks skipped: app\/typecheck — verification incomplete/g)?.length, 1, 'only in Not verified: the message is a link');
     });
   });
 
-  it('a route that already exited: the Stop hook saves the final message and summary.md shows it', async () => {
+  it('a task route that already exited has its report saved by the exit: the Stop hook saves no second final message and summary.md links the report', async () => {
     await withTask(async (t) => {
       await t.start({ plan: PLAN });
       await t.fx.engine.stop('ord-7', 'done');
       const message = '# Task report\n**Done**\n- src/a.ts:1 guard the empty list.';
       await t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad, last_assistant_message: message }, { repositoryRoot: t.fx.repo.root, where: '.' });
-      assert.equal((await t.kinds('note')).filter((entry) => entry['note'] === 'result').length, 1);
-      assert.match(await summary(t), /^ {2}Final message: \.ambicode\/tasks\/ord-7\/result_\S+\.md \(\d+ bytes\)$/m);
+      assert.equal((await t.kinds('note')).filter((entry) => entry['note'] === 'result').length, 0);
+      assert.equal((await t.kinds('note')).filter((entry) => entry['note'] === 'report').length, 1);
+      assert.match(await summary(t), /^ {2}Final message: \.ambicode\/tasks\/ord-7\/report\.md \(\d+ bytes\)$/m);
     });
   });
 

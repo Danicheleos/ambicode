@@ -42,7 +42,7 @@ requirements:
 #     policyFiles: [.ambicode/policies/angular/angular-http.yaml]   # editable copies (replaces: builtin/<id>) and packs from /ambicode:rules
 #     commands: { dev: "pnpm dev" }
 #     checks:                    # {file} is replaced for single-file runs
-#       test: { all: "pnpm vitest run", file: "pnpm vitest run {file}" }
+#       test: { all: "pnpm vitest run", file: "pnpm vitest run {file}", tests: true }   # tests: true on a key whose command runs the project's test cases by file; a lint, typecheck, format or build key never gets it
 projects:
   - id: __PROJECT_ID__
     root: .

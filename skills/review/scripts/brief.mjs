@@ -67,17 +67,20 @@ const files = sections.map((section) => {
   return { where, rows: rows.length, render, hunkStarts };
 });
 
-// Code the patch does not show: each related file is a path and the reason the map listed it; the reviewer reads the ones it needs with its own Read.
+// Code the patch does not show: each related file is a path and where it sits; the reviewer reads the ones it needs with its own Read.
 // The files come from the route's `search.map(review)` step, saved beside the policy payload, so this script scans no repository.
 // Test files are never listed: `testPatterns` are the route's own test-path patterns (src/util/path-classes.ts), the same ones that keep them out of the diff of a merge request.
 // Every file the map ranked is listed without being read: the map is bounded by its own row limit (TOP_ROWS), and a path line costs nothing.
 const testPatterns = input.testPatterns.map((source) => new RegExp(source));
 const isTest = (file) => testPatterns.some((pattern) => pattern.test(file));
-// The map's rows [path, score, reasons, spans?] in rank order; the map text is a legend, then one JSON line per project, merged in project order. No file means no map: the step had nothing to say.
+// The map's rows [path, spans?] in rank order; the map text is a legend, then one `Read (N files` list per project (N `path:spans` lines), merged in project order. No file means no map: the step had nothing to say.
 const mapRows = () => {
   const saved = readdirSync(input.steps).filter((name) => name.endsWith('-map-review.md')).sort();
-  const lines = (saved.length === 0 ? '' : read(path.join(input.steps, saved.at(-1))) ?? '').split('\n').filter((row) => row.startsWith('{"candidates"'));
-  return lines.flatMap((line) => JSON.parse(line).candidates);
+  const lines = (saved.length === 0 ? '' : read(path.join(input.steps, saved.at(-1))) ?? '').split('\n');
+  return lines.flatMap((line, at) => {
+    const header = /^Read \((\d+) files/.exec(line);
+    return header === null ? [] : lines.slice(at + 1, at + 1 + Number(header[1])).map((row) => /^(.*?)(?::(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*))?$/.exec(row).slice(1));
+  });
 };
 const related = () => {
   if (diffOnly) return [];
@@ -89,7 +92,6 @@ const related = () => {
   // Same language as the change only: notes and docs share names with code.
   const extensions = new Set(pathsIn('\\+\\+\\+').map((file) => path.extname(file)));
   const ranked = rows.filter(([other]) => !inDiff.has(other) && !isTest(other) && extensions.has(path.extname(other)) && !other.startsWith('.ambicode/'));
-  const why = new Map(ranked.map(([other, , reasons]) => [other, reasons.join('; ')]));
   // Same-directory files come first, per changed file: a convention file ranks low by shared names because the change deviates from it.
   const picked = [];
   for (const file of changed) picked.push(...ranked.filter(([other]) => path.dirname(other) === path.dirname(file)).map(([other]) => ['near', other, file]));
@@ -101,7 +103,7 @@ const related = () => {
     if (seen.has(other)) continue;
     seen.add(other);
     if (!existsSync(path.join(checkoutRoot, other))) continue;
-    links.push(`- ${other} (related: ${label === 'near' ? `next to ${path.basename(changedFile)}` : 'elsewhere in the repository'}; ${why.get(other)})`);
+    links.push(`- ${other} (related: ${label === 'near' ? `next to ${path.basename(changedFile)}` : 'elsewhere in the repository'})`);
   }
   return links;
 };
@@ -115,8 +117,12 @@ try {
 } catch { /* no steps directory: no policy text */ }
 
 const target = result.target ?? {};
-// The reviewed iteration's checks, the latest run per key: an earlier iteration's red run is not this change's result.
-const checks = [...new Map(entries.filter((candidate) => candidate.kind === 'check' && candidate.route === entry.route).map((check) => [check.key, check])).values()];
+// The reviewed iteration's checks, the latest run per key: an earlier iteration's red run is not this change's result, and a red-phase run (the tests step's) is no result of the change at all (bundle.ts recordedChecks keeps green only).
+const checks = [...new Map(entries.filter((candidate) => candidate.kind === 'check' && candidate.phase === 'green' && candidate.route === entry.route).map((check) => [check.key, check])).values()];
+// Whether a check could run is the task route's own fact: its baseline entry counts the test keys (`tests: true`, task handlers checks.baseline), and "no test key can run" there is a count of 0.
+// A review with no task baseline (standalone /ambicode:review) says neither.
+const baseline = entries.findLast((candidate) => candidate.kind === 'baseline' && Number.isInteger(candidate.tests));
+const noCheckLine = `No check recorded for this task: nothing was verified by execution. That is a gap, not a pass.${baseline === undefined ? '' : baseline.tests > 0 ? ' A test key could run in this project and none was recorded.' : ' No test key can run in this project (a test key is marked `tests: true`).'}`;
 const plan = read(path.join(reviewDir, 'plan-iteration.md'));
 
 // Other people's notes on the merge request, from mr-discussions.json beside the ledger. Unresolved first: those are the open points a finding would repeat.
@@ -158,6 +164,8 @@ const commitLines = () => {
 const PART_BUDGET_BYTES = 32 * 1024;
 // Room in each part for its own heading and the line that points at the next part.
 const PART_RESERVE_BYTES = 400;
+// Exits where the shell never started the command (not a failure of the code); src/modules/checks/run/check-command.ts owns this list, a skill script cannot import it.
+const SHELL_COULD_NOT_START = [127, 126, 9009];
 const bytesOf = (parts) => Buffer.byteLength(parts.join('\n')) + 1;
 const RELATED_INTRO = 'Related code the patch does not show, listed by path only: Read the ones you need for comparison, in the checkout. Duplication of an existing helper and a sibling convention the change breaks are findings.';
 // A merge request leaves its test files out of the diff; without this list the reviewer saw no spec and reported "no test covers it" for changes that added several.
@@ -178,7 +186,7 @@ const front = [
   ...discussionLines(),
   '## Policy rules', '', rules, '',
   ...(plan === null ? [] : ['## Plan', '', 'Judge the match of the diff with the requirements and the plan, and name each departure from them as a finding.', '', plan.trim(), '']),
-  '## Check results', '', ...(checks.length === 0 ? ['No check recorded for this task: nothing was verified by execution. That is a gap, not a pass.'] : checks.map((check) => `- ${check.key}: ${check.exit === 0 ? 'passed' : 'FAILED'}${(check.files ?? []).length === 0 ? '' : `; on: ${check.files.join(' ')}`}${check.exit === 0 ? '' : `; exit ${check.exit}; ${check.bytes} bytes of output in ${check.output}`}`)), '',
+  '## Check results', '', ...(checks.length === 0 ? [noCheckLine] : checks.map((check) => `- ${check.key}: ${check.exit === 0 ? 'passed' : SHELL_COULD_NOT_START.includes(check.exit) ? 'did not start' : 'FAILED'}${(check.files ?? []).length === 0 ? '' : `; on: ${check.files.join(' ')}`}${check.exit === 0 ? '' : `; exit ${check.exit}; ${check.bytes} bytes of output in ${check.output}`}`)), '',
 ];
 const related_ = related();
 // Parts are packed in order: the front matter, the diff file by file, then the related files. A file that does not fit what is left of a part but fits a part of its own starts the next one;

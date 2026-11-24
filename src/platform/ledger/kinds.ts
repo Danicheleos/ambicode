@@ -65,13 +65,14 @@ const schemas = [
     const required = { drafts: ['path', 'contentHash', 'drafts', 'errors'], apply: ['packs'] }[value.stage as string] ?? ['packs', 'rules', 'bytes'];
     for (const field of required) if ((value as Record<string, unknown>)[field] === undefined) context.addIssue({ code: 'custom', path: [field], message: `required for stage ${value.stage}` });
   }),
-  entry('baseline', { head: text.nullable(), dirty: z.array(z.object({ path: text, hash: text.nullable() })), runnable: count.optional(), full: count.optional(), tree: text.optional() }),
+  entry('baseline', { head: text.nullable(), dirty: z.array(z.object({ path: text, hash: text.nullable() })), runnable: count.optional(), full: count.optional(), tests: count.optional(), tree: text.optional() }),
   entry('check', {
-    key: text, files: z.array(text), exit: z.number().int(), phase: z.literal('green'),
+    key: text, files: z.array(text), exit: z.number().int(), phase: z.enum(['red', 'green']),
     output: text, bytes: count, ms: z.number(), mutations: z.unknown().optional(),
   }),
   entry('format', {
     key: text, files: z.array(text), exit: z.number().int().nullable(), outcome: z.enum(['formatted', 'unconfigured', 'failed', 'refused']),
+    output: text.optional(), bytes: count.optional(), detail: text.optional(),
   }),
   entry('review', {
     reviewId: text, status: text.optional(), statusReason: text.nullable().optional(), reviewerRan: z.boolean().optional(), stage: z.enum(['pending', 'recorded']).optional(),
@@ -80,16 +81,17 @@ const schemas = [
   entry('worker', {
     worker: text, outcome: z.enum(['ran', 'inline', 'skipped']), ms: z.number(), artifact: text.nullable(), costUsd: z.number().optional(), reason: text.optional(),
     summary: z.union([
-      z.object({ failed: z.boolean(), anchorsBad: count, anchors: z.array(text).optional() }),
+      z.object({ failed: z.boolean(), anchorsBad: count, anchors: z.array(text).optional(), unbacked: count.optional() }),
       PlanCriticSummary,
       z.object({ claims: count, unbacked: count, uncitedMap: count.nullable().optional() }),
-      z.object({ reason: text }),
+      z.object({ testsRemoved: z.array(z.object({ path: text, count })), filesChanged: count.optional(), touched: z.array(text).optional(), filesUnknown: text.optional() }),
+      z.object({ reason: text, filesChanged: count.optional(), touched: z.array(text).optional(), filesUnknown: text.optional(), iterations: count.optional() }),
     ]).optional(),
   }),
   entry('init', { what: text, outcome: text }),
   entry('note', {
     note: z.enum(['investigation', 'plan', 'notes', 'result', 'changed', 'report']), path: text, contentHash: text,
-    iteration: z.number().int().min(1).optional(),
+    iteration: z.number().int().min(1).optional(), gaps: z.array(text).optional(), agent: text.optional(),
   }),
 ] as const;
 

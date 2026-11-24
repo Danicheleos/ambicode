@@ -21,26 +21,28 @@ steps:
     actor: code
     run: ["policy.stage(before-work)"]
     produces: [policy]
+  - id: tests
+    actor: model
+    when: plan.tests                             # the plan names the tests and a test key (`tests: true`) can run them; without a plan or such a key the step is skipped and the implementer writes the tests
+    instruction: file:routes/task/tests.md
+    work: file:routes/task/tests-work.md
+    payload: [checks.runnable, "policy:before-work", brief, envelope, map]   # the brief is the plan's iteration: the test-writer writes the tests it names
+    produces: ["check{red}"]
+  - id: red
+    actor: code
+    when: plan.tests
+    run: checks.red                              # the red runs as a payload for change and fix: the files to make green and to include in the check run
   - id: change
     actor: model
     instruction: file:routes/task/change.md
     work: file:routes/task/change-work.md
-    payload: [brief, envelope, baseline, map, "policy:before-work", checks.runnable]   # inline: the implementer reads the ticket from its work file, not behind a pointer
-    produces: ["check{green}"]
+    payload: [checks.runnable, "policy:before-work", brief, envelope, baseline, map, checks.red]   # inline: the implementer reads the ticket from its work file, not behind a pointer; the short critical sections come first, so a file over one Read is cut after them (parts.ts)
   - id: format
     actor: code
-    run: [checks.format, checks.approved]         # runs once the green check ends change, before the offer, so a skipped review is still formatted; approved checks run after it
-  - id: review-offer
-    actor: human
-    when: review.offered                         # only an interactive run that names an iteration is offered the review (never with --no-review); with none named the one review of the whole change runs unasked, and headless runs none
-    gate:
-      question: "Run the independent review of this change?"
-      options: [run, "skip — verification incomplete"]
-      default: "skip — verification incomplete"
-      acting: [run]
+    run: [checks.format, checks.approved]         # runs once change ends, before the review, so a --no-review or headless run is still formatted; approved checks run after it; a fix round delivered later is formatted by report-step
   - id: checks-offer
     actor: human
-    when: checks.offer                         # before the review so a revise never asks it twice (a revise re-opens every step after its target); a headless run is asked nothing: checks.auto runs them at its end
+    when: checks.offer                         # before the review so a revise never asks it twice (a revise re-opens every step after its target); asked in every run with a full key: a headless run prints it and takes the skip default, so the route's start is never the consent for the whole project
     gate:
       question: "Run the full checks (the whole project, not by file)?"   # the print names the keys
       options: [run, "skip — verification incomplete"]
@@ -48,23 +50,23 @@ steps:
       acting: [run]
   - id: brief
     actor: code
-    when: gate.review-offer.is(run) or review.unasked
+    when: review.unasked
     run: [review.pin, "policy.stage(before-work, review)", "search.map(review)", script(brief)]
     repeat: 2                                     # review-again revises it: the post-fix change is pinned anew
   - id: review-agent
     actor: model
-    when: gate.review-offer.is(run) or review.unasked
+    when: review.unasked
     instruction: file:routes/review/agent.md
     work: file:routes/review/agent-work.md
     payload: ["script:brief"]
   - id: review-record
     actor: code
-    when: gate.review-offer.is(run) or review.unasked
+    when: review.unasked
     run: review.record                            # reads the reviewer's answer file; none is a failed review
     produces: ["review{recorded}"]
   - id: review-run
     actor: code
-    when: gate.review-offer.is(run) or review.unasked
+    when: review.unasked
     run: review.evaluate
     onFail: revise fix                            # review-findings: the first entry to fix
   - id: fix
@@ -72,21 +74,14 @@ steps:
     when: revised                                 # entered only by a revise aimed at fix: review findings or an approved key
     instruction: file:routes/task/fix.md
     work: file:routes/task/fix-work.md
-    payload: [brief, envelope, "policy:before-work", checks.runnable]   # inline like change: the implementer reads the ticket from its work file
-    produces: ["check{green}"]
+    payload: [checks.runnable, "policy:before-work", brief, envelope, checks.red]   # inline like change, in its order: the implementer reads the ticket from its work file
     repeat: 4                                     # review findings, the end checks' automatic round, then at most two the user asks for (checks-again)
   - id: scope-checks
     actor: code
-    when: checks.auto or iteration.named          # a named iteration runs the scoped keys unasked; its full keys wait for checks-offer
+    when: checks.auto or iteration.named          # the scoped keys run unasked; a full key waits for checks-offer, a propose key for check-only-unauthorized (headless: its decline default)
     run: checks.scope                             # every runnable key by the files the task changed, once, after the last iteration; red goes back to fix
     onFail: revise fix
   - id: report-step
     actor: code
-    run: [review.evaluate, checks.approved, task.verdict, evidence.report]
-    onFail: revise fix                            # a fix-round review with findings; bounded by fix's repeat
-  - id: write
-    actor: model
-    instruction: file:routes/task/write.md
-    work: file:routes/task/write-work.md          # the implementer writes the report: main's context is the large one
-    final: true
-    payload: [report]
+    run: [review.evaluate, checks.approved, checks.format, task.verdict]   # checks.format here formats a fix round's edits: it does nothing unless a fix was delivered after the last format entry
+    onFail: revise fix                            # a fix-round review with findings; bounded by fix's repeat. Every end of the route saves report.md from the ledger: no step writes it

@@ -17,11 +17,12 @@ const Limit = PositiveInt.nullable();
 const Effort = z.enum(['low', 'medium', 'high']);
 const Run = { model: Name, effort: Effort, timeoutMinutes: PositiveInt };
 
-/** `file` runs one file: it must say where the file goes. `null` is an intentionally missing form; a bare `null` check is both forms unknown (7 of 10 init runs wrote it), so consumers only ever see the object. */
+/** `file` runs one file: it must say where the file goes. `null` is an intentionally missing form; a bare `null` check is both forms unknown (7 of 10 init runs wrote it), so consumers only ever see the object. `tests` marks the test key: it runs the project's tests by file. */
 const CheckSpec = z.preprocess((v) => (v === null ? { all: null, file: null } : v), z.strictObject({
   all: z.string().min(1).nullable(),
   file: z.string().min(1).refine((v) => v.includes('{file}'), { error: 'must contain {file}' }).nullable(),
-}));
+  tests: z.boolean().default(false),
+}).refine((spec) => !spec.tests || spec.file !== null, { error: 'tests needs a file form', path: ['tests'] }));
 type CheckSpec = z.infer<typeof CheckSpec>;
 
 export const ProjectConfig = z.strictObject({

@@ -23,23 +23,39 @@ true on a localised machine.
 ## Implementer
 
 The task route's `change` and `fix` steps run in the plugin subagent
-`agents/implementer.md` (tools `Read, Grep, Glob, Edit, Write, Bash`). It reads
-the work file the step wrote and records its green check with the `check`
-command. Unlike the reviewer it can edit the checkout and run commands, so the
-guard and the user's permissions apply to it as to the main session. While it
+`agents/implementer.md` (tools `Read, Grep, Glob, Edit, Write`). It reads
+the work file the step wrote (in parts when it is over 32 KiB: it reads every part, in order) and edits the checkout; the route's `scope-checks` step runs the checks after it returns. It has no Bash and runs no command; unlike the reviewer it can edit the
+checkout, so the guard and the user's permissions apply to its Edit and Write calls as to the main session. While it
 runs, `check` records without advancing the route (held while the route chain's
 latest step entry is the step's launch and no unanswered gate has been printed
-since), so no step or gate text reaches it: it cannot ask the user. No hook
-fires on its return (the client may run it in the background): the main session
-runs `route next`, and three of those without a green check release the step as
-a gap.
+since), so no step or gate text reaches it: it cannot ask the user. The
+PostToolUse hook on its return advances the route past `change` or `fix`, which
+produce nothing, and delivers the next step; a background launch is advanced by
+the SubagentStop hook instead, and the next step is delivered with the next
+prompt.
+
+## Test-writer
+
+The task route's `tests` step (run only when the task follows a plan and a
+runnable check key is marked `tests: true`; otherwise the implementer writes the tests)
+launches the plugin subagent `agents/test-writer.md` (tools `Read, Grep, Glob,
+Edit, Write, Bash`, model `sonnet`) before `change`. It gets the request, the
+plan's brief, map and rules, writes the failing tests the plan names and records them with `check --phase
+red`: a red run is proven by a non-zero exit, so a test that passes before the
+change is a gap, and so is a command the shell could not start (exit 127, 126
+or 9009). It ends with `route next`; the implementer does not (the hook advances for it), and the hooks
+treat their start and stop the same way. While the route is live, the guard denies
+the implementer's Write, Edit, MultiEdit and NotebookEdit tools on the files
+recorded red (the route leaves their absolute paths in the `tests` marker of the
+hook state, beside the headless one; the guard also compares the target's
+realpath). A write through Bash is not covered.
 
 ## Plan critic
 
 The plan route's `critic` step runs the plugin subagent `agents/plan-critic.md`
 (tools `Read, Grep, Glob, Write`, model `sonnet`, effort `medium`) on a fresh context after `plan-check`
-and before the `plan-accept` gate. `plan-check` lists the plan's statements that something is the only one, does not exist,
-is unused or has no other caller, with the search that backs each (or `none`); the list is the `## script:plan-check` section of the
+and before the `plan-accept` gate, once per plan route (the first draft; a restarted plan route runs it again). `plan-check` lists the plan's statements that something is the only one, does not exist,
+is unused, has no other caller, has no gap, is not filtered, excluded or hidden, or is deleted, removed or dropped (also deleting, removing, dropping, "is deleted from `X`", "`X` is dropped") by name (a backticked or dotted name with a path, a capital or an underscore in it; `x`, `config.yaml` and `console.log` are not), with the search that backs each (or `none`); the list is the `## script:plan-check` section of the
 critic's work file, which also names the checkout root (`root:`). `plan-check` itself runs one `git grep` from the root per claim
 (tracked and untracked files; identifiers: CamelCase, snake_case, path-like or dotted file-name tokens; at most 20 hit lines, with the total); the `plan-claims` worker summary counts the map candidates `plan.md` never mentions (`uncitedMap`, null when the map is missing or unreadable). The critic judges those hits, searches
 itself when a claim has no identifier or more hits than shown, and
@@ -48,11 +64,9 @@ answers one `claims` row per listed claim: `holds`, `wrong` or `not-checked`. Li
 refuses any other file call from this agent. `route next` reads the answer
 (`plan.critic`) and records a `plan-critic` worker entry. Every defect, and a missing
 or invalid answer, is a Not verified line, as is each `not-checked` claim, a listed claim with no row (the first row of a number wins) and
-a malformed row (it costs only itself); a row naming no listed claim is ignored and noted as one line; an interactive session also prints them with the
-accept question. A `wrong` claim becomes a `claim-wrong` defect at the claim's `plan.md:L`. An interactive
-route sends the first draft back to `draft` once when a defect is `claim-wrong`,
-`requirement-uncovered` or `requirement-altered` (`plan-critic-defects`); a headless
-route only records.
+a malformed row (it costs only itself); the report of a task run on that plan lists them too; a row naming no listed claim is ignored and noted as one line; an interactive session also prints them with the
+accept question. A `wrong` claim becomes a `claim-wrong` defect at the claim's `plan.md:L`. A route
+sends the first draft back to `draft` once when the critic lists a defect of any kind (`plan-critic-defects`), headless or not (a requirement with no iteration and no `already met` is uncovered unless the plan cites the code that contradicts it; an open decision does not cover it). The critic runs on the first draft only (`when: unrevised`): a draft revised after the send-back or by a human Revise goes through `plan-check` straight to the `plan-accept` gate with no second critic launch, and the first round's lines are printed and listed prefixed `revision not re-checked` (a round with nothing to list gives the one line `plan critic: revision not re-checked`).
 
 ## Reviewer isolation
 

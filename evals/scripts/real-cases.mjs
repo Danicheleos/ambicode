@@ -38,7 +38,9 @@ export const isRealCase = (name) => name.startsWith('task-real-');
 // `guard: true` graders must hold on the untouched parent (real-cases.test.mjs measures it against the repository): they forbid the alternative the real
 // change avoided. The others measure the change: they fail on the parent and pass on the real change.
 // Optional file-level keys: `tag` (default task-real), `noRuns` (the sentence both arms get instead of NO_RUNS). Optional case keys: `promptFile` (path relative to the
-// file, read as the prompt as-is; a missing or empty one throws), `investigationFile` (the same, read as `investigation`), `remove: [path]` (workspace files deleted before the scaffold's commit, both arms).
+// file, read as the prompt as-is; a missing or empty one throws), `investigationFile` (the same, read as `investigation`), `remove: [path]` (workspace files deleted before the scaffold's commit, both arms),
+// `checks: [key]` (check keys the plugin arm keeps runnable, config-checks-off.mjs --keep; the no-runs sentence is dropped from both arms),
+// `scaffoldExtra: {afterArchive: [shell line], beforeInit: [shell line]}` (lines emitted after the archive line and before `git init`, both arms).
 // `skill: 'investigate'` makes a case a question about the code at `parent`: `prompt` is the question (the generator appends the citation and `## Files` rules, as
 // the retired synthetic investigate cases did; `files: false` drops the Files rule and scores citations), one variant, read-only tools, the investigate limits, the final message as the answer.
 // Its truth is `relevant`/`allowed` scored on the answer, no diff. Grader kinds besides `llm` (judged on the final message): 'answer' (`pattern` over the final message, both arms),
@@ -81,7 +83,7 @@ const isInvestigate = (real) => real.skill === 'investigate';
 const askOf = (real) => `${real.prompt} ${CITE}${real.files === false ? '' : ` ${FILES}`}`;
 
 // Every case, both arms: the eval measures the code a run writes, not the project's builds, tests or reviews. The plugin arm also gets every configured
-// check set to null (config-checks-off.mjs) and `--headless` with no iteration named: every plan iteration runs and the review-offer gate defaults to skip.
+// check set to null (config-checks-off.mjs) and `--headless` with no iteration named: every plan iteration runs and a headless run starts no review.
 export const NO_RUNS = 'Do not run builds, tests, linters or reviews; write the code and the tests it needs and stop.';
 
 const WRITE_CALL = '(?:\\"name\\":\\"(?:Edit|Write)\\"|\\"name\\":\\"Bash\\"[^\\n]*(?:<<|\\.write\\(|sed -i|cat >|tee ))';
@@ -129,7 +131,9 @@ export function caseFiles({ real, order, sources, plugin, tag = REAL_TAG, noRuns
   const root = `${String(order + 1).padStart(2, '0')}-${real.name}`;
   const files = new Map();
   files.set(`${root}/case.yaml`, `schema_version: "1.1"\nname: ${real.name}\ncontext:\n  scaffold_script: scaffold.sh\n`);
-  files.set(`${root}/scaffold.sh`, scaffold({ ...sources[real.repo], head: real.parent, policies: true, seeded: real.note !== null, checksOff: true, remove: real.remove, material: real.material }, plugin));
+  files.set(`${root}/scaffold.sh`, scaffold({ ...sources[real.repo], head: real.parent, policies: true, seeded: real.note !== null, checksOff: true, keep: real.checks, extra: real.scaffoldExtra, remove: real.remove, material: real.material }, plugin));
+  // A case that keeps a check is allowed to run it: the no-runs sentence would forbid it.
+  const runs = real.checks?.length ? '' : noRuns;
   if (plugin && real.note) for (const [name, text] of Object.entries(seedFiles(real.slug, real.note.kind, real.note.text))) files.set(`${root}/${name}`, text);
   files.set(`${root}/prompt.md`, [
     '---',
@@ -142,7 +146,7 @@ export function caseFiles({ real, order, sources, plugin, tag = REAL_TAG, noRuns
     `allowed_tools: [${isInvestigate(real) ? 'Read, Glob, Grep, Bash' : 'Read, Glob, Grep, Bash, Edit, Write'}${plugin ? (isInvestigate(real) ? ', Skill' : ', Skill, Agent') : ''}]`,
     '---',
     '',
-    isInvestigate(real) ? `${plugin ? `/ambicode:investigate --task ${real.slug} ` : ''}${oneLine(real.request)}` : plugin ? `/ambicode:task --task ${real.slug} --headless ${oneLine(real.request)} ${noRuns}` : `${bareBody(real)}\n\n${noRuns}`,
+    isInvestigate(real) ? `${plugin ? `/ambicode:investigate --task ${real.slug} ` : ''}${oneLine(real.request)}` : plugin ? `/ambicode:task --task ${real.slug} --headless ${oneLine(real.request)} ${runs}`.trimEnd() : `${bareBody(real)}\n\n${runs}`.trimEnd(),
     '',
   ].join('\n'));
   for (const one of graderFiles(real, plugin)) files.set(`${root}/graders/${one.name}.md`, one.text);

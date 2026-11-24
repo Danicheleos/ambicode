@@ -38,6 +38,12 @@ describe('review scripts (C7)', () => {
       assert.match(brief, /### ORD-1: Totals\nSum them\./);
       assert.match(brief, /No check recorded for this task: nothing was verified by execution\. That is a gap, not a pass\./);
 
+      await writeFile(path.join(taskDir, 'ledger.jsonl'), `${ledger({ kind: 'check', key: 'app/unit', phase: 'red', exit: 0, files: ['a.spec.ts'], output: 'r.log', bytes: 1 })}\n`);
+      run('brief', { repositoryRoot: root, taskDir, steps: path.join(taskDir, 'steps') });
+      const redOnly = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
+      assert.doesNotMatch(redOnly, /app\/unit: passed/, 'a red-phase run is the test-writer\'s, not a result of the change');
+      assert.match(redOnly, /No check recorded for this task/);
+
       await writeFile(path.join(taskDir, 'ledger.jsonl'), `${ledger({ kind: 'check', key: 'app/unit', phase: 'green', exit: 1, files: ['a.spec.ts'], output: 'o1.log', bytes: 1 }, { kind: 'check', key: 'app/unit', phase: 'green', exit: 0, files: ['a.spec.ts'], output: 'o2.log', bytes: 1 })}\n`);
       run('brief', { repositoryRoot: root, taskDir, steps: path.join(taskDir, 'steps') });
       const withChecks = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
@@ -50,6 +56,34 @@ describe('review scripts (C7)', () => {
       run('brief', { repositoryRoot: root, taskDir, steps: path.join(taskDir, 'steps') });
       const withConventions = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
       assert.doesNotMatch(withConventions, /toCents|Project conventions/, 'a conventions.md left by an older init is not read; conventions arrive as policy rules');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('brief with no check entry says whether a check could run: the task baseline counts decide, the way the task payload does; with no baseline it stays neutral', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ambicode-brief-'));
+    try {
+      const taskDir = path.join(root, '.ambicode', 'tasks', 't');
+      const reviewDir = path.join(root, '.ambicode', 'reviews', 'r1');
+      await mkdir(path.join(taskDir, 'steps'), { recursive: true });
+      await mkdir(reviewDir, { recursive: true });
+      await writeFile(path.join(reviewDir, 'changed.diff'), 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-x\n+y\n');
+      await writeFile(path.join(reviewDir, 'result.json'), JSON.stringify({ reviewId: 'r1', target: { kind: 'working', snapshotId: 'w-1' }, requirements: [], checks: [] }));
+      const briefFor = async (...extra: object[]) => {
+        const lines = [...extra, { kind: 'review', result: path.relative(root, path.join(reviewDir, 'result.json')) }];
+        await writeFile(path.join(taskDir, 'ledger.jsonl'), `${lines.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
+        run('brief', { repositoryRoot: root, taskDir, steps: path.join(taskDir, 'steps') });
+        return readFile(path.join(reviewDir, 'brief.md'), 'utf8');
+      };
+      assert.match(await briefFor({ kind: 'baseline', runnable: 0, full: 0, tests: 0 }), /No test key can run in this project/);
+      assert.match(await briefFor({ kind: 'baseline', runnable: 2, full: 1, tests: 0 }), /No test key can run in this project/, 'a lint key with a file form cannot run a written test');
+      const could = await briefFor({ kind: 'baseline', runnable: 2, full: 1, tests: 1 });
+      assert.match(could, /A test key could run in this project and none was recorded/);
+      assert.doesNotMatch(could, /No test key can run/);
+      const neutral = await briefFor({ kind: 'baseline', runnable: 1, full: 0 });
+      assert.match(neutral, /No check recorded for this task/);
+      assert.doesNotMatch(neutral, /No test key can run|could run in this project/, 'a baseline with no tests count (an older ledger) says neither');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -252,7 +286,7 @@ describe('review scripts (C7)', () => {
         run('brief', input);
         const parts = await partsOf(reviewDir);
         const text = parts.join('\n');
-        assert.deepEqual([...text.matchAll(/^- (src\/sibling\d\.ts) \(related: [^;]+; contains "sharedName"\)$/gm)].map((match) => match[1]), ['src/sibling1.ts', 'src/sibling2.ts', 'src/sibling3.ts'], `${count} diff lines: every related file is a path line`);
+        assert.deepEqual([...text.matchAll(/^- (src\/sibling\d\.ts) \(related: (?:next to \S+|elsewhere in the repository)\)$/gm)].map((match) => match[1]), ['src/sibling1.ts', 'src/sibling2.ts', 'src/sibling3.ts'], `${count} diff lines: every related file is a path line`);
         assert.doesNotMatch(text, /sibling\dts\d/, 'no content of a related file');
         assert.equal(diffOf(parts).filter((line) => line.startsWith('+export const sharedThing')).length, count, 'the whole diff is there');
         assert.deepEqual(JSON.parse(await readFile(path.join(reviewDir, 'result.json'), 'utf8')).omissions, [], 'nothing was left out, so no scope note');
@@ -268,7 +302,7 @@ describe('review scripts (C7)', () => {
       const check = (route: string, key: string, exit: number) => ({ kind: 'check', route, key, phase: 'green', exit, files: [], output: `.ambicode/tasks/t/checks/${key.replace('/', '-')}_${route}.log`, bytes: 1234 });
       const lines = [
         check('r-old', 'app/stale', 1),
-        check('r-now', 'app/unit', 1), check('r-now', 'app/lint', 1), check('r-now', 'app/unit', 0),
+        check('r-now', 'app/unit', 1), check('r-now', 'app/lint', 1), check('r-now', 'app/unit', 0), check('r-now', 'app/gone', 127),
         { kind: 'review', route: 'r-now', result: path.relative(root, path.join(reviewDir, 'result.json')) },
       ];
       await writeFile(path.join(input.taskDir, 'ledger.jsonl'), `${lines.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
@@ -276,6 +310,7 @@ describe('review scripts (C7)', () => {
       const brief = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
       assert.match(brief, /- app\/unit: passed/);
       assert.match(brief, /^- app\/lint: FAILED; exit 1; 1234 bytes of output in \.ambicode\/tasks\/t\/checks\/app-lint_r-now\.log$/m);
+      assert.match(brief, /^- app\/gone: did not start; exit 127; 1234 bytes of output in \.ambicode\/tasks\/t\/checks\/app-gone_r-now\.log$/m, 'a command the shell could not start is not a FAILED check');
       assert.doesNotMatch(brief, /last output|app\/unit[^\n]*bytes of output/, 'a passing check carries no pointer, and no output text is inlined');
       assert.doesNotMatch(brief, /app\/stale|app\/unit[^\n]*exit 1|green: exit/);
     } finally {
@@ -286,7 +321,7 @@ describe('review scripts (C7)', () => {
   const modified = (file: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+b\n`;
 
   // The route's `search.map(review)` step saves its text beside the policy payload; the brief reads the related files from it, in rank order, and scans nothing itself.
-  const withMap = (input: { steps: string }, ...rows: string[]) => writeFile(path.join(input.steps, '1-map-review.md'), `Map: legend\n{"candidates":${JSON.stringify(rows.map((file, at) => [file, 20 - at, ['contains "sharedName"']]))}}\n`);
+  const withMap = (input: { steps: string }, ...rows: string[]) => writeFile(path.join(input.steps, '1-map-review.md'), `Map: legend\nRead (${rows.length} files, one Read call each, in one turn, at the lines listed):\n${rows.map((file, at) => (at % 2 === 0 ? file : `${file}:3-9,20`)).join('\n')}\nlimitations: a note\n`);
 
   const added = (file: string, ...lines: string[]) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1,${lines.length} @@\n-a\n${lines.map((line) => `+${line}`).join('\n')}\n`;
 
@@ -320,8 +355,8 @@ describe('review scripts (C7)', () => {
       assert.match(section, /Related code the patch does not show, listed by path only: Read the ones you need for comparison, in the checkout\. Duplication of an existing helper and a sibling convention the change breaks are findings\./);
       const headers = [...section.matchAll(/^- (\S+) \((.+)\)$/gm)].map((match) => [match[1], match[2]]);
       assert.deepEqual(headers.map(([name]) => name), ['src/a/near.ts', 'src/a/stub.ts', 'pkg/far/helper.ts', 'pkg/far/half.ts', 'pkg/far/third.ts', 'pkg/far/fourth.ts', 'pkg/far/fifth.ts'], 'the same-directory files first although near.ts ranks third, then every other file in map order; a short file is listed like any other');
-      assert.equal(headers[0]?.[1], 'related: next to foo.ts; contains "sharedName"', 'the header says where the file sits and why the map listed it');
-      assert.equal(headers[2]?.[1], 'related: elsewhere in the repository; contains "sharedName"');
+      assert.equal(headers[0]?.[1], 'related: next to foo.ts', 'the header says where the file sits, with no reason and no spans');
+      assert.equal(headers[2]?.[1], 'related: elsewhere in the repository');
       assert.doesNotMatch(section, /notes\.md/, 'a .md file the map listed for a .ts change is not chosen');
       assert.doesNotMatch(section, /^- src\/a\/(foo|lone)\.ts/m, 'a file of the diff is shown by the diff, not as related');
     } finally {
@@ -329,12 +364,12 @@ describe('review scripts (C7)', () => {
     }
   });
 
-  it('brief lists the related files of every project map: one {"candidates"} line per project, merged in order', async () => {
+  it('brief lists the related files of every project map: one Read list per project, merged in order', async () => {
     const { root, reviewDir, input } = await fixture({ reviewId: 'r1', target: { kind: 'working', snapshotId: 'w-1' }, requirements: [], checks: [] });
     try {
       for (const file of ['a/one.ts', 'b/two.ts', 'a/changed.ts']) { await mkdir(path.dirname(path.join(root, file)), { recursive: true }); await writeFile(path.join(root, file), 'export const a = 1;\n'); }
-      const line = (file: string) => `{"candidates":${JSON.stringify([[file, 10, ['contains "sharedName"']]])}}`;
-      await writeFile(path.join(input.steps, '1-map-review.md'), `Project a:\nMap: legend\n${line('a/one.ts')}\nProject b:\nMap: legend\n${line('b/two.ts')}\n`);
+      const list = (file: string) => `Read (1 files, one Read call each, in one turn, at the lines listed):\n${file}:1-4\nlimitations: a note`;
+      await writeFile(path.join(input.steps, '1-map-review.md'), `Project a:\nMap: legend\n${list('a/one.ts')}\nProject b:\nMap: legend\n${list('b/two.ts')}\n`);
       await writeFile(path.join(reviewDir, 'changed.diff'), added('a/changed.ts', 'export const x = 2;'));
       run('brief', input);
       const brief = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
@@ -482,7 +517,7 @@ describe('review scripts (C7)', () => {
       const out = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, path.join(REPO_ROOT, 'skills', 'review', 'scripts', 'brief.mjs')], { input: JSON.stringify({ testPatterns: TEST_PATH_PATTERNS.map((pattern) => pattern.source), ...input }), encoding: 'utf8' });
       assert.equal(out.status, 0, out.stderr);
       assert.deepEqual((await readFile(log, 'utf8')).split('\n').filter(Boolean), []);
-      assert.match(await readFile(path.join(reviewDir, 'brief.md'), 'utf8'), /^- pkg\/f0\.ts \(related: elsewhere in the repository; contains "sharedName"\)$/m, 'the map\'s file is listed');
+      assert.match(await readFile(path.join(reviewDir, 'brief.md'), 'utf8'), /^- pkg\/f0\.ts \(related: elsewhere in the repository\)$/m, 'the map\'s file is listed');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

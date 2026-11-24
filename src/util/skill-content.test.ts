@@ -146,7 +146,9 @@ describe('P2.2/P2.3 shipped skill content', () => {
     // 15/15 with it, bare-name revisions without it); to be cut back in the optimization phase.
     // 780 -> 860 (file 773 -> 852 B) for the map usage line after cutting 70 B of existing wording; the map legend itself lives in code.
     // Held at 860 for the any-question rewrite (file 847 B): the longer guidance went to SKILL.md, which sits outside the hook budget.
-    assert.ok(read.replace(/^Diagnostics .*\n/m, '').length <= 860);
+    // 860 -> 1100 (file 847 -> 1073 B): +226 B for the one sentence naming the claim classes check-citations lists as not verified without a (Grep ...) backing (ticket 6545).
+    // 1100 -> 1200 (file 1116 chars): the p13 rework of read.md to the template standard, backing search free of formulas (2026-11-17, user's order).
+    assert.ok(read.replace(/^Diagnostics .*\n/m, '').length <= 1200);
     assert.equal(existsSync(path.join(repositoryRoot, 'routes', 'investigate', 'write.md')), false);
   });
 
@@ -182,14 +184,14 @@ describe('P2.2/P2.3 shipped skill content', () => {
     assert.equal(requiredString(fm, 'allowed-tools', 'plan/SKILL.md'), 'Read, Grep, Glob, Bash(node *ambicode.mjs*), Edit(//**/.ambicode/tasks/*/plan.md), Write(//**/.ambicode/tasks/*/plan.md)');
     // The judgments live in the step messages the route delivers; the SKILL.md body must not carry them a second time.
     const steps = await readFile(path.join(repositoryRoot, 'routes', 'plan', 'draft.md'), 'utf8');
-    for (const judgment of [/ask a material question/i, /independently reviewable iterations/i]) {
+    for (const judgment of [/neither the requirement nor the code settles[^.]*own `AskUserQuestion`/i, /independently reviewable iterations/i]) {
       assert.match(steps.replace(/\s+/g, ' '), judgment);
       assert.doesNotMatch(plan, judgment);
     }
   });
 
-  it('07-R7: task\'s write step holds its single note-writing boundary, separate from investigate\'s and plan\'s', async () => {
-    assert.doesNotMatch(await readFile(path.join(repositoryRoot, 'routes', 'task', 'write.md'), 'utf8'), /note save/);
+  it('07-R7: the task route has no model step that writes the report: its files are gone and SKILL.md saves no note', async () => {
+    for (const name of ['write.md', 'write-work.md']) assert.equal(existsSync(path.join(repositoryRoot, 'routes', 'task', name)), false, name);
     assert.doesNotMatch(await readFile(path.join(SKILLS_DIR, 'task', 'SKILL.md'), 'utf8'), /note save/);
   });
 
@@ -235,7 +237,7 @@ describe('P2.2/P2.3 shipped skill content', () => {
     assert.match(plan, /\bdraft\b/i);
     assert.match(plan, /\baccepted\b/i);
     assert.ok(
-      /accepted means the route recorded Accept/i.test(plan) || /generated draft.*is not accepted/i.test(plan),
+      /only the Accept the route recorded counts as acceptance/i.test(plan),
       'plan/SKILL.md must state that only a recorded Accept counts as acceptance',
     );
   });
@@ -252,10 +254,10 @@ describe('P2.2/P2.3 shipped skill content', () => {
   it('plan states it never implements, never invokes the reviewer, and never publishes, commits, or pushes', async () => {
     const plan = await readFile(path.join(SKILLS_DIR, 'plan', 'SKILL.md'), 'utf8');
     for (const phrase of [
-      /do not edit product source/i,
-      /do not invoke the independent reviewer/i,
-      /do not commit,\s+push,\s+open a merge request,\s+publish a comment,\s+deploy,\s+or\s+transition/i,
-      /do not run project scripts, tests, selectors/i,
+      /tools allow edits to `plan\.md` only/i,
+      /a policy pack's `run` authorizes task and review, not planning/i,
+      /do not invoke the reviewer/i,
+      /do not commit,\s+push,\s+open a merge request,\s+publish a comment,\s+deploy\s+or\s+transition a ticket/i,
     ]) {
       assert.match(plan, phrase, `plan/SKILL.md missing expected boundary statement matching ${phrase}`);
     }
@@ -312,7 +314,7 @@ describe('P2.3 task skill', () => {
     assert.ok(Buffer.byteLength(raw) <= 3000, `${Buffer.byteLength(raw)} bytes`);
     const fm = frontmatter(raw, 'task/SKILL.md');
     assert.equal(fm['disable-model-invocation'], false);
-    assert.match(requiredString(fm, 'description', 'task/SKILL.md'), /Only when named/);
+    assert.match(requiredString(fm, 'description', 'task/SKILL.md'), /Use only when \/ambicode:task is named/);
     assert.equal(requiredString(fm, 'allowed-tools', 'task/SKILL.md'), 'Read, Grep, Glob, Agent, Edit(**), Write(**), Bash(node *ambicode.mjs*), Bash(git status*), Bash(git diff*)');
     requiredString(fm, 'argument-hint', 'task/SKILL.md');
   });
@@ -324,40 +326,27 @@ describe('P2.3 task skill', () => {
     for (const usage of [...[...content.matchAll(/```[\s\S]*?```/g)].map((match) => match[0]), hint]) assert.ok(!/--requirements\b/.test(usage), usage);
   });
 
-  it('07-M1 the judgments are delivered once by the implementer agent and the fix work brief, not repeated in the SKILL.md or the change brief', async () => {
+  it('07-M1 the Cross Boundary judgment is delivered by the implementer agent and the fix work brief, not repeated in the SKILL.md', async () => {
     const read = (...parts: string[]): Promise<string> => readFile(path.join(repositoryRoot, ...parts), 'utf8');
     const content = (await task()).replace(/^---[\s\S]*?\n---/, '').replace(/\s+/g, ' ');
     const agent = await read('agents', 'implementer.md');
     const works = (await read('routes', 'task', 'change-work.md')) + (await read('routes', 'task', 'fix-work.md'));
-    for (const judgment of [/smallest change/i]) {
-      assert.match(agent, judgment);
-      assert.doesNotMatch(works, judgment);
-      assert.doesNotMatch(content, judgment);
-    }
-    assert.match(works, /outside the brief is the user's call/i);
-    assert.doesNotMatch(content, /outside the brief is the user's call/i);
-  });
-
-  it('07-M1 the implementer moves a rule that already sits inline elsewhere to a shared owner instead of copying it (csv-after-plan copied a void-is-zero ternary from a route into a service, both runs, 2026-10-27)', async () => {
-    const agent = (await readFile(path.join(repositoryRoot, 'agents', 'implementer.md'), 'utf8')).replace(/\s+/g, ' ');
-    assert.match(agent, /already sits inline in another place[^.]*a second copy is the defect: move it to the nearest owner both can call/i);
-    const works = (await readFile(path.join(repositoryRoot, 'routes', 'task', 'change-work.md'), 'utf8')) + (await readFile(path.join(repositoryRoot, 'routes', 'task', 'fix-work.md'), 'utf8'));
-    assert.doesNotMatch(works, /second copy/i, 'the judgment lives in the agent only');
+    assert.match(agent, /an edit outside the brief goes under `### Cross Boundary`/);
+    assert.match(works, /A finding outside the brief that your change breaks or blocks \| fix it; under `### Cross Boundary`/);
+    assert.match(works, /A finding outside the brief your change does not touch \| leave it; under Gaps/);
+    assert.doesNotMatch(content, /outside the brief[^.]*the user decides/i);
   });
 
   it('07-M1 states the git boundary with its reason', async () => {
     const content = (await task()).replace(/\s+/g, ' ');
-    assert.match(content, /never commit, push, create a merge request, publish a comment, merge, deploy, or transition a ticket/i);
-    assert.match(content, /those are the user's decisions/i);
-    assert.match(content, /never stash, reset, checkout or clean/i);
-    assert.match(requiredString(frontmatter(await task(), 'task/SKILL.md'), 'description', 'task/SKILL.md'), /never commits, pushes, or publishes/i);
+    assert.match(content, /commits, pushes, merge requests, comments, merges, deploys and ticket transitions are the user's decisions/i);
+    assert.match(content, /stash, reset, checkout and clean would destroy changes that predate the task/i);
+    assert.match(requiredString(frontmatter(await task(), 'task/SKILL.md'), 'description', 'task/SKILL.md'), /never commits, pushes or publishes/i);
   });
 
-  it('07-M1 the write step asks for Done in prose and the generated Checks, Review and Not verified facts as printed, with no Evidence block; the SKILL.md leaves it to the step', async () => {
-    const write = (await readFile(path.join(repositoryRoot, 'routes', 'task', 'write-work.md'), 'utf8')).replace(/\s+/g, ' ');
-    assert.match(write, /\*\*Done\*\*/);
-    assert.match(write, /the facts below copied as printed \(Checks, Review, Not verified;/);
-    assert.doesNotMatch(write, /Evidence|\*\*Remaining\*\*/);
+  it('07-M1 the SKILL.md leaves the report to the route: it names the Task report line and no report sections', async () => {
+    assert.match((await task()).replace(/\s+/g, ' '), /builds the report from it/);
+    assert.match((await task()).replace(/\s+/g, ' '), /When the route ends, reply with the one `Task report:` line it gives/);
     assert.doesNotMatch(await task(), /\*\*Done\*\*|\*\*Remaining\*\*/);
   });
 
@@ -501,6 +490,11 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     assert.match(content, /never alias a command to a shell variable/);
   });
 
+  it('init step 4 names the tests marker: it goes only on the key that runs tests by file, or the task route never writes the plan\'s tests first', async () => {
+    const step = (await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8')).split('\n').find((line) => line.startsWith('4. '));
+    assert.match(step ?? '', /checks\.<name>\.\{all,file,tests\}.*`tests: true` only on the key running tests by file/);
+  });
+
   it('init says a chain repeats the full script path, so the alias has an exit', async () => {
     const content = await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8');
     // 4 of 15 runs (2026-10-21T07-55..08-04) chained `config packs; config validate` behind `A=<path>; node "$A"`, which no allowed-tools rule matches.
@@ -513,6 +507,8 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     const step = (n: number) => steps.find((line) => line.startsWith(`${n}. `)) ?? '';
     // Trace analysis of 15 runs: ~6.1 serial main turns after the scout; each read or check in its own turn.
     assert.match(step(3), /Launch `ambicode:scout`[\s\S]*Same turn, in parallel[\s\S]*references\/rules\.md[\s\S]*pack-format\.md[\s\S]*config packs --list/);
+    // runFormat runs the file form as written and counts the bytes it changed (format.test.ts): a check-only form formats nothing.
+    assert.match(step(4), /`format\.file` rewrites the file/);
     assert.match(step(5), /On its report, parallel Writes in one turn: `\.ambicode\/config\.yaml`[\s\S]*and step 6's drafts/);
     assert.match(step(7), /One Bash call[\s\S]*config packs --task init[\s\S]*config validate --task init[\s\S]*context index --task init[\s\S]*policy check --drafts/);
     const fm = frontmatter(content, 'init/SKILL.md');
@@ -542,7 +538,7 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
   });
 
   it('every agent skips CLAUDE.md: the parent session reads it and the route work file carries the project rules', async () => {
-    for (const name of ['implementer', 'plan-critic', 'reviewer', 'scout']) {
+    for (const name of ['implementer', 'plan-critic', 'reviewer', 'scout', 'test-writer']) {
       const fm = frontmatter(await readFile(path.join(repositoryRoot, 'agents', `${name}.md`), 'utf8'), `agents/${name}.md`);
       assert.equal(fm['omitClaudeMd'], true, `agents/${name}.md`);
     }
@@ -574,15 +570,35 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     assert.ok(body.length < 5500, `scout.md grew to ${body.length} bytes`);
   });
 
-  it('the implementer agent is internal to the task route, runs checks only through the check command and ends on the report format the write step reads', async () => {
+  it('the implementer agent is internal to the task route, has no Bash (the route runs the checks and advances), and ends on the Changed/Gaps block the route reads', async () => {
     const text = await readFile(path.join(repositoryRoot, 'agents', 'implementer.md'), 'utf8');
     const fm = frontmatter(text, 'agents/implementer.md');
     assert.equal(fm['name'], 'implementer');
-    assert.match(requiredString(fm, 'description', 'agents/implementer.md'), /never by a natural-language request/);
-    assert.equal(requiredString(fm, 'tools', 'agents/implementer.md'), 'Read, Grep, Glob, Edit, Write, Bash');
+    assert.match(requiredString(fm, 'description', 'agents/implementer.md'), /Launched only by the route/);
+    assert.equal(requiredString(fm, 'tools', 'agents/implementer.md'), 'Read, Grep, Glob, Edit, Write');
     const body = text.replace(/\s+/g, ' ');
-    for (const rule of [/only through the `check` command/, /never commit, push or publish/, /your last call is the work file's `route next`/i, /do not read the ledger or any file under `\.ambicode\/tasks\/` that the work file does not name/i, /relative to the repository root, never absolute/, /Changed:/, /Checks:/, /Gaps:/]) assert.match(body, rule);
+    for (const rule of [/The route runs every command after you return/, /an edit outside the brief goes under `### Cross Boundary`/, /Paths are repository-relative/, /Changed:/, /Gaps:/]) assert.match(body, rule);
+    assert.doesNotMatch(body, /Run the `check` command|Run `route next`|Checks:/, 'the route runs the checks and advances');
     // omitClaudeMd stops the agent loading the project CLAUDE.md, which frees far more context than this prompt grows.
-    assert.ok(text.length < 3000, `${text.length} bytes`);
+    // Cap 5200 stays; the reworded agent is 3,518 chars.
+    assert.ok(text.length < 5200, `${text.length} chars`);
+    for (const rule of [/With `## checks\.red`, make those tests pass/, /the end-to-end change you will make/]) assert.match(body, rule);
+  });
+
+  it('the test-writer agent is internal to the task route, writes test files only, records a red check and ends on the Tests block; the tests step launches it with the plan as its brief', async () => {
+    const text = await readFile(path.join(repositoryRoot, 'agents', 'test-writer.md'), 'utf8');
+    const fm = frontmatter(text, 'agents/test-writer.md');
+    assert.equal(fm['name'], 'test-writer');
+    assert.match(requiredString(fm, 'description', 'agents/test-writer.md'), /Launched only by the route/);
+    assert.equal(requiredString(fm, 'tools', 'agents/test-writer.md'), 'Read, Grep, Glob, Edit, Write, Bash');
+    assert.equal(fm['model'], 'sonnet');
+    const body = text.replace(/\s+/g, ' ');
+    for (const rule of [/the check did not start \(the CLI says so\)/, /nothing the plan does not name/, /--phase red/, /Run `route next` as your last call/, /production code stays untouched/i, /Git state is the user's/, /Tests:/, /Checks: <key>: red/, /Gaps:/]) assert.match(body, rule);
+    assert.ok(text.length < 4500, `${text.length} chars`);
+    const launch = await readFile(path.join(repositoryRoot, 'routes', 'task', 'tests.md'), 'utf8');
+    assert.match(launch, /ambicode:test-writer/);
+    const work = await readFile(path.join(repositoryRoot, 'routes', 'task', 'tests-work.md'), 'utf8');
+    assert.match(work, /--phase red/);
+    assert.doesNotMatch(work, /--phase green/);
   });
 });

@@ -18,7 +18,8 @@ interface SavedNote {
 
 const badArgument = (message: string, field: string): AmbicodeError => new AmbicodeError('bad-argument', message, { field });
 const relativeTo = (dir: TaskDir, file: string): string => toPosix(path.relative(dir.repositoryRoot, file));
-const shown = (dir: TaskDir, relative: string): string => (dir.where === '.' ? relative : `${dir.where}/${relative}`);
+/** A repository path as the user reaches it from the session directory. */
+export const shown = (dir: TaskDir, relative: string): string => (dir.where === '.' ? relative : `${dir.where}/${relative}`);
 
 const notAccepted = (reason: string, why: string): AmbicodeError =>
   new AmbicodeError('plan-not-accepted', `The plan was not accepted: ${why}`, { details: [`reason: ${reason}`] });
@@ -39,7 +40,7 @@ async function writeNote(runtime: Runtime, dir: TaskDir, kind: NoteKind, text: s
 
 export async function saveNote(
   deps: NoteDeps,
-  input: { task: string; kind: SaveKind; body: string | null; route?: string | null },
+  input: { task: string; kind: SaveKind; body: string | null; route?: string | null; fields?: Record<string, unknown> },
 ): Promise<SavedNote> {
   const { runtime, session } = deps;
   const { task, kind } = input;
@@ -61,6 +62,7 @@ export async function saveNote(
       path: relative,
       contentHash: contentHash(text),
       ...(route === null ? {} : { route }),
+      ...input.fields,
     });
     return { task, kind, path: shown(dir, relative), entry };
   };
@@ -83,8 +85,8 @@ function withStatus(text: string, status: string): string {
   return `---\n${inner}\n---\n${text.slice(front[0].length)}`;
 }
 
-/** Sets the task's plan.md to `status: accepted` as it is and records the `plan` note; the consent (the user's Accept, or the task route's run-on-the-draft answer) is the caller's. */
-export async function markAccepted(runtime: Runtime, dir: TaskDir, ledger: LockedLedger, input: { task: string; route: string }): Promise<void> {
+/** Sets the task's plan.md to `status: accepted` as it is and records the `plan` note; the consent (the user's Accept on the plan route) is the caller's. */
+async function markAccepted(runtime: Runtime, dir: TaskDir, ledger: LockedLedger, input: { task: string; route: string }): Promise<void> {
   const text = await runtime.fs.readText(dir.plan).catch(() => null);
   if (text === null || text.trim() === '') throw planMissing(input.task);
   const accepted = withStatus(text, 'accepted');

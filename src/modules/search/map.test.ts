@@ -78,7 +78,8 @@ describe('map', () => {
       assert.deepEqual(twice.layers.map((layer) => layer.name), PROMPT);
       assert.ok(twice.terms.pass2.includes('settleInvoice'), twice.terms.pass2.join(','));
       assert.ok(twice.pool.some((candidate) => candidate.path === 'src/billing/ledger.ts'), 'pass 2 ranks the file; the floor may keep it out of the list, so the pool is the evidence');
-      assert.ok(twice.text.startsWith(`${MAP_LEGEND}\n{"candidates"`));
+      assert.ok(twice.text.startsWith(`${MAP_LEGEND}\nRead (`));
+      assert.doesNotMatch(twice.text, /\{"candidates"/, 'the map text has no JSON line');
       assert.doesNotMatch(twice.text.slice(MAP_LEGEND.length), /"terms"|"pass1"|"symbols"|"collides"|declarations/, 'debug fields stay in the ledger and the result, not in the text');
       assert.deepEqual(Object.keys(twice.entry).sort(), ['bytes', 'candidates', 'layers', 'limitations', 'terms']);
     } finally {
@@ -97,6 +98,33 @@ describe('map', () => {
       assert.deepEqual(seeded.collisions, ['applyDiscount']);
       assert.doesNotMatch(seeded.text, /collides|symbols/);
       assert.ok(seeded.candidates.find((candidate) => candidate.path === 'src/cart/discount.ts')!.spans!.length > 0);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('the map text is one legend line, the rows to read as path:spans, and a limitations line when there are notes', async () => {
+    const fx = await repo({ 'src/cart/discount-rules.ts': 'export const RULES = 1;\n', 'src/cart/discount-calc.ts': 'export const CALC = 1;\n\n\n\n\n\n\n\n\n\n\n\n// discount\nexport const RATE = 2;\n' });
+    try {
+      const found = await map(fx, ['shortlist'], ['discount']);
+      const lines = found.text.split('\n');
+      const header = lines.findIndex((line) => line.startsWith('Read ('));
+      assert.equal(lines[header], `Read (${found.candidates.length} files, one Read call each, in one turn, at the lines listed):`);
+      const expected = found.candidates.map((candidate) => candidate.spans === undefined ? candidate.path : `${candidate.path}:${candidate.spans.join(',')}`);
+      assert.ok(found.candidates.some((candidate) => candidate.spans === undefined) && found.candidates.filter((candidate) => candidate.spans !== undefined).length >= 2, `the fixture has rows with and without spans: ${expected.join(' | ')}`);
+      assert.deepEqual(lines.slice(header + 1, header + 1 + expected.length), expected);
+      assert.match(expected.find((row) => row.startsWith('src/cart/discount.ts'))!, /^src\/cart\/discount\.ts:\d+(-\d+)?(,\d+(-\d+)?)*$/);
+      assert.ok(expected.includes('src/cart/discount-rules.ts'), 'a row without spans is its bare path');
+      assert.deepEqual(lines.slice(0, header), [MAP_LEGEND], 'the list follows the one legend line');
+      assert.equal(MAP_LEGEND.includes('\n'), false);
+      assert.equal(lines.length, header + 1 + expected.length, 'no JSON line and no notes: the list is the end');
+      assert.equal(found.text.includes('{"candidates"'), false);
+      const noted = await map(fx, ['shortlist'], ['discount', 'qqNoSuchWord']);
+      assert.equal(noted.text.split('\n').at(-1), `limitations: ${noted.limitations.filter((note) => /^no file matches the term "qqNoSuchWord"/.test(note)).join('; ')}`);
+      const empty = await map(fx, ['shortlist'], ['qqNoSuchWord']);
+      assert.equal(empty.text.includes('Read ('), false, 'an empty map has no Read list');
+      assert.equal(empty.text.split('\n').at(-1), 'The map found no files for this request; search the repository yourself with your own tools.');
+      assert.equal(empty.text.split('\n')[0], MAP_LEGEND);
     } finally {
       await fx.dispose();
     }
@@ -196,12 +224,14 @@ describe('map', () => {
     const fx = await repo({ 'src/cart/discount.spec.ts': 'it("x", () => {});\n', 'src/cart/discount.model.ts': 'export const applyDiscount = 1;\n', 'src/assets/i18n.json': '{ "label": "ZebraCrossing" }\n' });
     try {
       const found = await map(fx, ['shortlist', 'retrieve'], ['discount', 'export', 'ZebraCrossing', 'qqNoSuchWord']);
-      const shown = JSON.parse(found.text.split('\n').find((line) => line.startsWith('{"candidates"'))!) as { limitations?: string[] };
+      const line = found.text.split('\n').find((row) => row.startsWith('limitations: '))!;
       assert.ok(found.limitations.some((note) => /more file\(s\) in entities already listed/.test(note)));
       assert.ok(found.limitations.some((note) => /^search index built now, \d+ ms$/.test(note)));
       const kindOf = (note: string): string => /^"[^"]+" matched \d+ of \d+ files; ignored$/.test(note) ? 'ignored' : /^no file matches the term "qqNoSuchWord"/.test(note) ? 'no match' : /^"ZebraCrossing" is in no code file, only in src\/assets\/i18n\.json$/.test(note) ? 'outside code' : `internal: ${note}`;
-      assert.deepEqual(new Set((shown.limitations ?? []).map(kindOf)), new Set(['ignored', 'no match', 'outside code']), 'exactly the notes about request words are shown: no entity or index note');
-      assert.equal(shown.limitations?.length, 3, 'each actionable note once');
+      const actionable = found.limitations.filter((note) => !kindOf(note).startsWith('internal'));
+      assert.deepEqual(new Set(actionable.map(kindOf)), new Set(['ignored', 'no match', 'outside code']));
+      assert.equal(actionable.length, 3, 'each actionable note once');
+      assert.equal(line, `limitations: ${actionable.join('; ')}`, 'exactly the notes about request words are shown: no entity or index note');
       assert.deepEqual(found.entry['limitations'], found.limitations);
     } finally {
       await fx.dispose();

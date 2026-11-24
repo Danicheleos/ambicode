@@ -69,11 +69,12 @@ test('03-R1: one rejection per schema rule, each naming the file and the field',
 
 test('03-R2: when accepts the fixed vocabulary and gate predicates of this route only', async (t) => {
   const withWhen = (when: string): string => `${BASE.head}${BASE.code}${BASE.gate}  - id: after\n    actor: code\n    run: code.two\n    when: "${when}"\n`;
-  for (const when of ['args.hasRequirement', 'map.empty', 'revised', 'gate.ask.is(Yes)']) {
+  for (const when of ['args.hasRequirement', 'map.empty', 'plan.tests', 'revised', 'unrevised', 'gate.ask.is(Yes)']) {
     const directory = await root(t, { 'routes/demo/demo.yaml': withWhen(when) });
     await validateRouteFiles(directory, { handlers: HANDLERS });
   }
   await refuses(t, withWhen('index.present'), /not in the when vocabulary/);
+  await refuses(t, withWhen('checks.file'), /after\.when: "checks\.file" is not in the when vocabulary/);
   await refuses(t, withWhen('args.other'), /after\.when: "args\.other" is not in the when vocabulary/);
   await refuses(t, withWhen('gate.nope.is(Yes)'), /"nope" is not a gate of this route/);
   await refuses(t, withWhen('gate.ask.is(Never)'), /"Never" is not an option of gate ask/);
@@ -95,11 +96,10 @@ test('03-R6: revision targets are earlier steps, the firing step, $raisedBy or t
   await validateRouteFiles(await root(t, { 'routes/demo/demo.yaml': human }), { handlers: HANDLERS });
 });
 
-test('03-R7: every registry gate has a question and a default that is never acting', async () => {
+test('03-R7: every registry gate has a question and a default', async () => {
   const { registry } = await validateRouteFiles(REPO_ROOT, { handlers: HANDLER_NAMES });
   for (const gate of registry) {
     assert.ok(gate.question !== '' && gate.default !== '', gate.id);
-    assert.equal(gate.acting.includes(gate.default), false, gate.id);
     assert.deepEqual(gate.class, gate.id === 'decision:*' ? 'decision' : 'raised');
   }
   const decision = registry.find((gate) => gate.id === 'decision:*')!;

@@ -4,7 +4,7 @@ import { EMPTY_HOOK_OUTPUT, HookInput, type AdditionalContextHookOutput, type Ro
 import { askedKeys } from '#modules/requirements/envelope/envelope';
 import { captureRequirement } from '#modules/requirements/capture/capture';
 import { liveRouteOf } from '#harness/session/active-route';
-import { isImplementer } from '#harness/engine/subagent-stop';
+import { isTaskWorker } from '#harness/engine/subagent-stop';
 import { openRouteView } from '#harness/engine/context';
 import { createApp } from '#composition/app';
 import { findSessionRepository } from '#platform/git/session-repository';
@@ -81,7 +81,7 @@ export async function runHook(runtime: Runtime, rawStdin: string, injected?: Hoo
       }
       case 'SubagentStop': {
         if (input.agent_id !== undefined) await clearBackgroundAgent(runtime.fs, input.session_id, input.agent_id);
-        if (isImplementer(input.agent_type)) {
+        if (isTaskWorker(input.agent_type)) {
           const found = await repositoryOf(runtime, input);
           await (await loadFor(deps, found)).engine.subagentStopHook(input, found);
         }
@@ -181,7 +181,7 @@ async function handlePostToolUse(runtime: Runtime, input: HookInput, deps: HookD
     const response = input.tool_response as { status?: unknown; agentId?: unknown } | null | undefined;
     const id = response?.status === 'async_launched' && typeof response.agentId === 'string' ? response.agentId : undefined;
     if (id !== undefined) await markBackgroundAgent(runtime.fs, input.session_id, id, runtime.clock.now());
-    else if (isImplementer(input.tool_input?.['subagent_type'] as string | undefined)) {
+    else if (isTaskWorker(input.tool_input?.['subagent_type'] as string | undefined)) {
       const found = await repositoryOf(runtime, input);
       const context = await implementerReturned(runtime, input, await loadFor(deps, found), found);
       if (context !== null) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } };

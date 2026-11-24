@@ -166,6 +166,17 @@ describe('the note and report commands', () => {
     });
   });
 
+  it('--kind report and --kind changed are refused: only code writes them, and a report note would pass the Stop hook\'s gap check', async () => {
+    await inRepo(async (repo) => {
+      for (const kind of ['report', 'changed']) {
+        const out = cli(repo, ['note', 'save', '--task', 'ORD-17', '--kind', kind, '--json'], '# Task report');
+        assert.equal(out.status, 2, kind);
+        assert.match(out.stderr, /bad-argument/);
+      }
+      await assert.rejects(readdir(path.join(repo.root, '.ambicode/tasks/ORD-17')));
+    });
+  });
+
   it('02-R7: report --json prints its shape', async () => {
     await inRepo(async (repo) => {
       cli(repo, ['note', 'save', '--task', 'ORD-17', '--kind', 'investigation'], '# Findings');

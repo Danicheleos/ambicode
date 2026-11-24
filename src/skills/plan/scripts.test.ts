@@ -199,8 +199,8 @@ describe('skills/plan/scripts/plan-check.mjs', () => {
     try {
       const steps = path.join(root, '.ambicode/tasks/t/steps');
       await mkdir(steps, { recursive: true });
-      const rows = ['src/legacy/service.ts', 'src/a.ts', 'src/routes/users.ts', 'src/invoices/model.ts'].map((file) => [file, 1, ['x']]);
-      await writeFile(path.join(steps, '1-map.md'), `l1\nl2\nl3\n${JSON.stringify({ candidates: rows })}\n`);
+      const rows = ['src/legacy/service.ts', 'src/a.ts', 'src/routes/users.ts', 'src/invoices/model.ts'];
+      await writeFile(path.join(steps, '1-map.md'), `Map: legend\nRead (4 files, one Read call each, in one turn, at the lines listed):\n${rows.join('\n')}\n`);
       const out = await check(root, '# Plan\n\nChange `src/invoices/service.ts:3` and data.ts and `users.ts`.\nAlso src/invoices/model.ts.\n');
       assert.equal(out.claims?.uncitedMap, 2);
     } finally {
@@ -208,14 +208,15 @@ describe('skills/plan/scripts/plan-check.mjs', () => {
     }
   });
 
-  it('a map row that does not parse gives a null uncitedMap and no map section in the payload', async () => {
+  it('a map of several projects counts the rows of every Read list, and a row that carries spans is cited by its path', async () => {
     const root = await materialized('ts-feature-boundary');
     try {
       const steps = path.join(root, '.ambicode/tasks/t/steps');
       await mkdir(steps, { recursive: true });
-      await writeFile(path.join(steps, '1-map.md'), 'l1\nl2\nl3\n{"candidates":[["src/a.ts",1,["x"\n');
-      const out = await check(root, '# Plan\n');
-      assert.equal(out.claims?.uncitedMap, null);
+      const list = (...rows: string[]) => `Map: legend\nRead (${rows.length} files, one Read call each, in one turn, at the lines listed):\n${rows.join('\n')}\nlimitations: one; two\n`;
+      await writeFile(path.join(steps, '1-map.md'), `Project a:\n${list('a/one.ts:3-6,10', 'a/two.ts')}Project b:\n${list('b/three.ts:1')}`);
+      const out = await check(root, '# Plan\n\nChange `a/one.ts`.\n');
+      assert.equal(out.claims?.uncitedMap, 2);
       assert.equal(out.payload, '## Claims to check (0)');
     } finally {
       await rm(path.dirname(root), { recursive: true, force: true });
@@ -226,10 +227,10 @@ describe('skills/plan/scripts/plan-check.mjs', () => {
     const root = await materialized('ts-feature-boundary');
     try {
       const steps = path.join(root, '.ambicode/tasks/t/steps');
-      const map = (...rows: unknown[][]) => `legend 1\nlegend 2\nlegend 3\n${JSON.stringify({ candidates: rows })}\n`;
+      const map = (...rows: string[]) => `Map: legend\nRead (${rows.length} files, one Read call each, in one turn, at the lines listed):\n${rows.join('\n')}\n`;
       await mkdir(steps, { recursive: true });
-      await writeFile(path.join(steps, '1-map.md'), map(['src/stale.ts', 1, ['x']]));
-      await writeFile(path.join(steps, '2-map.md'), map(['src/invoices/service.ts', 9, ['a'], ['3-6']], ['src/legacy/invoice-export.ts', 5, ['b'], ['10', '20-22']], ['src/reports/monthly.ts', 4, ['c']]));
+      await writeFile(path.join(steps, '1-map.md'), map('src/stale.ts'));
+      await writeFile(path.join(steps, '2-map.md'), map('src/invoices/service.ts:3-6', 'src/legacy/invoice-export.ts:10,20-22', 'src/reports/monthly.ts'));
       const out = await check(root, '# Plan\n\nChange `src/invoices/service.ts:3`.\nAlso monthly.ts.\n');
       assert.equal(out.claims?.uncitedMap, 1);
       await rm(path.join(steps, '2-map.md'));
@@ -245,6 +246,39 @@ describe('skills/plan/scripts/plan-check.mjs', () => {
     try {
       const out = await check(root, '# Plan\n\nNo spec exists beside the service.\nI found no test for it.\nIt mirrors the old one with no difference.\nNothing calls it.\n');
       assert.deepEqual(out.claims, { claims: 4, unbacked: 4, uncitedMap: null });
+    } finally {
+      await rm(path.dirname(root), { recursive: true, force: true });
+    }
+  });
+
+  it('a `not filtered/excluded/hidden` sentence and a delete/remove/drop of a backticked or dotted name are claims; a removal with no name, or inside a backtick span, is not', async () => {
+    const root = await materialized('ts-feature-boundary');
+    try {
+      const out = await check(root, '# Plan\n\nThe `Widget.parts` rows are not filtered.\nOld rows are not excluded from the totals.\nThe query does not hide archived rows.\nDelete `Widget.parts` and `Gadget.parts`.\nRemove Widget.parts from the model.\nDrop the `legacyFlag` column.\nDelete the old rows.\nThe command `delete x` runs.\nDrop the columns; keep the table.\n');
+      assert.deepEqual(out.claims, { claims: 6, unbacked: 6, uncitedMap: null });
+      assert.deepEqual((out.payload ?? '').match(/^\d+\. plan\.md:(\d+)/gm), ['1. plan.md:3', '2. plan.md:4', '3. plan.md:5', '4. plan.md:6', '5. plan.md:7', '6. plan.md:8']);
+    } finally {
+      await rm(path.dirname(root), { recursive: true, force: true });
+    }
+  });
+
+  it('a removal is a claim only when its name gives the hits search an identifier: a short name, a file name or a console call is not', async () => {
+    const root = await materialized('ts-feature-boundary');
+    try {
+      const out = await check(root, '# Plan\n\nRemove the `x` param from the call.\nDelete config.yaml.\nRemove `console.log` calls.\nDelete `Widget.parts`.\n');
+      assert.deepEqual(out.claims, { claims: 1, unbacked: 1, uncitedMap: null });
+      assert.deepEqual((out.payload ?? '').match(/^\d+\. plan\.md:(\d+)/gm), ['1. plan.md:6']);
+    } finally {
+      await rm(path.dirname(root), { recursive: true, force: true });
+    }
+  });
+
+  it('a removal is a claim in its past, -ing and passive forms (deleted, removed, dropped, deleting, removing, dropping, `is deleted from X`, `X is dropped`); a verb inside code or a name-less removal is not', async () => {
+    const root = await materialized('ts-feature-boundary');
+    try {
+      const out = await check(root, '# Plan\n\nDeleted `Widget.parts` earlier.\nRemoved `Widget.parts` too.\nDropped `Widget.parts` as well.\nDeleting `Widget.parts` comes first.\nRemoving `Widget.parts` comes next.\nDropping `Widget.parts` comes last.\nRows are deleted from `Widget.parts`.\nThe `Widget.parts` column is dropped.\nThe `delete Widget.parts` command runs.\nRows are deleted from the table.\n');
+      assert.deepEqual(out.claims, { claims: 8, unbacked: 8, uncitedMap: null });
+      assert.deepEqual((out.payload ?? '').match(/^\d+\. plan\.md:(\d+)/gm), [3, 4, 5, 6, 7, 8, 9, 10].map((line, at) => `${at + 1}. plan.md:${line}`));
     } finally {
       await rm(path.dirname(root), { recursive: true, force: true });
     }

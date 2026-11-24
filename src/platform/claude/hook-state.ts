@@ -56,6 +56,20 @@ export async function markBackgroundAgent(fs: FileSystem, sessionId: string, age
   await fs.writeText(agentMarker(fs, sessionId, agentId), String(now.getTime()));
 }
 
+/**
+ * One advance per implementer launch: the first of PostToolUse and SubagentStop to take the agent's id advances, the other only delivers.
+ * The id is `tool_response.agentId` on the one and `agent_id` on the other (recorded: a completed Agent call's toolUseResult carries `agentId`).
+ */
+export async function claimAdvance(fs: FileSystem, sessionId: string, agentId: string): Promise<boolean> {
+  const dir = path.join(hookStateBaseDir(fs, sessionId), 'advanced');
+  await fs.mkdirp(dir);
+  return fs.createExclusive(path.join(dir, agentId.replace(/[^A-Za-z0-9_-]/g, '_')), '1');
+}
+
+export async function releaseAdvance(fs: FileSystem, sessionId: string, agentId: string): Promise<void> {
+  await fs.remove(path.join(hookStateBaseDir(fs, sessionId), 'advanced', agentId.replace(/[^A-Za-z0-9_-]/g, '_')));
+}
+
 export async function clearBackgroundAgent(fs: FileSystem, sessionId: string, agentId: string): Promise<void> {
   await fs.remove(agentMarker(fs, sessionId, agentId));
 }

@@ -1,8 +1,8 @@
 import { dirKindFor } from '#types/defaults';
 import type { SessionRepository } from '#types/composition';
 import type { HookInput, StopHookOutput } from '#types/hook';
-import { liveRouteOf, sessionRoutes } from '../session/active-route.ts';
-import { buildChain, currentIn, foldRoute } from './fold.ts';
+import { sessionRouteOf } from '../session/active-route.ts';
+import { buildChain, foldRoute, reportOf } from './fold.ts';
 import { answersAsNote } from './execute.ts';
 import { writeSummary } from './run-context.ts';
 import { readLedger } from '#platform/ledger/ledger';
@@ -60,10 +60,7 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
   // A background subagent reads the step files this Stop would delete; its return resumes the session and ends in a later Stop.
   if ((await runningBackgroundAgents(runtime.fs, session, runtime.clock.now())) > 0) return skipped('a background subagent has not returned');
   // Parallel subagents of this session may drive their own live routes: this Stop closes and checks only a route that is the main session's.
-  const latest = async () => {
-    const all = await sessionRoutes(runtime.fs, root, session);
-    return all.filter((route) => route.live).length > 1 ? liveRouteOf(runtime.fs, root, session) : (all[0] ?? null);
-  };
+  const latest = () => sessionRouteOf(runtime.fs, root, session);
   let route = await latest();
   let active = route?.live === true ? route : null;
   let answered = false;
@@ -94,12 +91,12 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
     const chain = buildChain(entries, head);
     const heading = firstHeading([...def.steps].reverse().find((step) => step.actor === 'model')?.instruction ?? null);
     // A saved answer is the note itself: its gaps live in the ledger and the summary, and no second message is asked for.
-    // A report the implementer wrote is a note of the route, with the gap lines appended by code: the message after it is a pointer to that file, not the report.
+    // A task's report is a note of the route, built by code with every gap line: the message after it is a pointer to that file, not the report.
     const reported = chain.entries.some((entry) => entry.kind === 'note' && entry['note'] === 'report');
     const finalMessage = message !== null && !answered && !reported && (active === null || (heading !== null && firstLine(message) === heading));
     if (!finalMessage) return { output: null, entries: entries.length };
     // One block per route: a second Stop lets the message through, or a model that cannot fix it would never finish.
-    const missing = chain.entries.some((entry) => entry.kind === 'limit' && entry['which'] === 'stop-block') ? [] : unstated(gapsOf(chain.entries, currentIn(def, chain)), message);
+    const missing = chain.entries.some((entry) => entry.kind === 'limit' && entry['which'] === 'stop-block') ? [] : unstated(gapsOf(...reportOf(entries, chain, def)), message);
     if (missing.length > 0) {
       await ledger.append({ kind: 'limit', route: target.routeId, which: 'stop-block', count: missing.length });
       return { output: { decision: 'block', reason: `Your final message leaves ${missing.length} gap(s) unstated. Add each, in these words:${missing.map((gap) => `\n- ${gap}`).join('')}` }, entries: entries.length };
@@ -112,7 +109,7 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
         await ledger.append({ kind: 'limit', route: target.routeId, which: 'note-not-saved', count: 1, message: reason }).catch(() => undefined);
       });
       // A route that exited before this Stop had its summary written without the note.
-      if (active === null) await writeSummary(runtime, dir, ledger);
+      if (active === null) await writeSummary(runtime, routes, dir, ledger);
     }
     return { output: null, entries: entries.length };
   });

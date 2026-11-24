@@ -143,6 +143,8 @@ describe('evals runner', () => {
     assert.equal(argv[4], 'evals/cases');
     assert.deepEqual(env, { CLAUDE_CODE_EFFORT_LEVEL: 'low' });
     assert.equal(argv[argv.indexOf('--model') + 1], 'claude-sonnet-5-5');
+    assert.equal(argv[argv.indexOf('--judge-model') + 1], 'haiku');
+    assert.equal(plan(['--judge-model', 'sonnet']).argv[plan(['--judge-model', 'sonnet']).argv.indexOf('--judge-model') + 1], 'sonnet');
     assert.equal(argv[argv.indexOf('--ablation') + 1], 'none');
     assert.equal(argv[argv.indexOf('--runs') + 1], '3');
     assert.equal(argv[argv.indexOf('--case') + 1], 'task-*');
@@ -329,7 +331,7 @@ describe('delivery summary', () => {
 
 describe('argument check', () => {
   it('accepts every documented flag, with values after the value flags', () => {
-    assert.deepEqual(checkArgs(['--bare', '--case', 'a*', '--tag', 't', '--runs', '3', '--model', 'm', '--effort', 'low', '--max-cost-usd', '2', '--series', 'a,b', '--dry-run']), { action: 'run' });
+    assert.deepEqual(checkArgs(['--bare', '--case', 'a*', '--tag', 't', '--runs', '3', '--model', 'm', '--judge-model', 'sonnet', '--effort', 'low', '--max-cost-usd', '2', '--series', 'a,b', '--dry-run']), { action: 'run' });
     assert.deepEqual(checkArgs([]), { action: 'run' });
   });
 

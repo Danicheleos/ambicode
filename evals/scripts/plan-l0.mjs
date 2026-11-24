@@ -233,10 +233,14 @@ export function checkRequirements(lines, ticket) {
 
 // ---------- 3: map rows and docs delivered in the draft step ----------
 
-/** The map's candidate paths and the listed documentation paths of the draft step text (the first of each). */
+/** The map's candidate paths (every `Read (N files` list of the first text that holds one: a map delivered twice counts once) and the listed documentation paths (the first line) of the draft step text. */
 export function deliveredFiles(texts) {
   const lines = texts.flatMap((text) => text.split('\n')).map((line) => line.replace(/^ *\d+\t/, ''));
-  const rows = parseJson(lines.find((line) => line.startsWith('{"candidates"')) ?? '')?.candidates ?? [];
+  const mapLines = texts.map((text) => text.split('\n').map((line) => line.replace(/^ *\d+\t/, ''))).find((own) => own.some((line) => /^Read \(\d+ files/.test(line))) ?? [];
+  const rows = mapLines.flatMap((line, at) => {
+    const header = /^Read \((\d+) files/.exec(line);
+    return header === null ? [] : mapLines.slice(at + 1, at + 1 + Number(header[1])).map((row) => [row.replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, '')]);
+  });
   const listing = lines.find((line) => line.startsWith('Documentation files (path, bytes): '));
   const docs = (listing?.slice(listing.indexOf(': ') + 2).split(/,\s+/) ?? []).map((entry) => /^(\S+)\s+\d+$/.exec(entry.trim())?.[1]).filter(Boolean);
   return { rows: rows.map((row) => row[0]), docs };

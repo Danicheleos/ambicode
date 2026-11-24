@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { checkFacts, factsOf, gapsOf, reviewFact } from './report.ts';
+import { checkFacts, factsOf, gapLinesOf, gapsOf, reviewFact, taskReportOf } from './report.ts';
 import type { LedgerEntry } from '#types/modules/evidence';
 
 let counter = 0;
@@ -9,15 +9,49 @@ const check = (fields: object): LedgerEntry => entry('check', { key: 'web/unit',
 const pointer = (exit: number): string => `last run: exit ${exit}; 7 bytes of output in .ambicode/tasks/t/checks/run.log`;
 const route = (fields: object = {}): LedgerEntry => entry('route', { skill: 'task', args: 'x', mode: 'interactive', channel: 'hook', trusted: true, session: 'a1b2c3d4', epoch: 1, ...fields });
 const review = (reviewId: string, findings: number, fields: object = {}): LedgerEntry => entry('review', { reviewId, stage: 'recorded', status: 'complete', reviewerRan: true, findings, omissions: 0, ...fields });
-const offer = (kind: string, answer: string, fields: object = {}): LedgerEntry => entry(kind, { route: 'r', gate: 'review-offer', instance: null, answer, via: 'headless', ...fields });
+const offer = (kind: string, answer: string, fields: object = {}): LedgerEntry => entry(kind, { route: 'r', gate: 'checks-offer', instance: null, answer, via: 'headless', ...fields });
 
 describe('gapsOf: checks never claim more than the ledger says', () => {
-  it('a task run on a draft plan says the plan was not accepted; stopping on it lists nothing', () => {
+  it('a task run on a draft plan, by a human or by default, says the plan was not accepted; stopping on it lists nothing', () => {
     const answer = (option: string, kind = 'default-taken') => entry(kind, { route: 'r', gate: 'plan-unaccepted', instance: null, answer: option, via: 'headless' });
     assert.deepEqual(gapsOf([answer('run on the draft')]), ['plan-unaccepted: default taken, "run on the draft" (headless)', 'plan run without being accepted']);
-    assert.deepEqual(gapsOf([answer('run on the draft')].map((row) => ({ ...row, via: 'unanswered' }))), ['plan-unaccepted: default taken, "run on the draft" (unanswered)', 'plan run without being accepted'], 'an unanswered print took the draft unasked: the gap shows for any via');
-    assert.deepEqual(gapsOf([answer('run on the draft', 'acceptance')]), [], 'a user who chose to run on the draft accepted it: no gap');
+    assert.deepEqual(gapsOf([answer('run on the draft', 'acceptance')]), ['plan run without being accepted'], 'a human who chose to run on the draft accepted nothing: the gap shows too');
     assert.deepEqual(gapsOf([answer('stop', 'acceptance')]), []);
+  });
+
+  it('a flag that named "run on the draft" was declined, the route still at the gate: nothing ran on the draft', () => {
+    const declined = entry('declined', { route: 'r', gate: 'plan-unaccepted', instance: null, answer: 'run on the draft', via: 'flag', reason: 'acting-needs-human' });
+    assert.deepEqual(gapsOf([declined]), ['plan-unaccepted: declined "run on the draft" (acting-needs-human)']);
+  });
+
+  it('a gate answered by a preset --answer says so, naming the gate; the same answer given at the print by the hook says nothing', () => {
+    const accept = (fields: object) => entry('acceptance', { route: 'r', gate: 'plan-accept', instance: 'p', answer: 'Accept', ...fields });
+    const preset = gapsOf([accept({ via: 'prompt', preanswer: 'a1b2c3d4-0', trusted: true })]);
+    assert.equal(preset.length, 1);
+    assert.match(preset[0]!, /plan-accept.*preset.*args/i);
+    assert.deepEqual(gapsOf([accept({ via: 'hook' })]), []);
+  });
+
+  it('a preset answer to a gate whose answer already has a line gives that one line, saying it was preset', () => {
+    const preset = (gate: string, answer: string, fields: object = {}) => entry('acceptance', { route: 'r', gate, instance: 'p', answer, via: 'prompt', preanswer: 'a1b2c3d4-0', trusted: true, ...fields });
+    const one = (gaps: string[], expected: RegExp) => {
+      assert.equal(gaps.length, 1, gaps.join('\n'));
+      assert.match(gaps[0]!, expected);
+      assert.match(gaps[0]!, /preset.*args/i);
+    };
+    const print = entry('gate', { id: 'p', route: 'r', gate: 'check-only-unauthorized', values: { key: ['web/unit'], files: [] } });
+    one(gapsOf([print, preset('check-only-unauthorized', 'decline')]), /check-only-unauthorized: declined "decline" for web\/unit/);
+    one(gapsOf([preset('review-again', 'skip')]), /fix not re-reviewed/);
+    one(gapsOf([preset('plan-unaccepted', 'run on the draft')]), /plan run without being accepted/);
+    const offered = entry('gate', { id: 'p', route: 'r', gate: 'checks-offer', values: { key: ['web/full'] } });
+    one(gapsOf([offered, preset('checks-offer', 'skip')]), /checks skipped: web\/full/);
+  });
+
+  it('an exit lists each gate it left unanswered, whatever the reason; an exit that left none adds nothing', () => {
+    const exit = (reason: string, fields: object = {}) => entry('exit', { route: 'r', reason, ...fields });
+    assert.deepEqual(gapsOf([exit('interrupted', { unanswered: ['checks-offer'] })]), ['checks-offer: unanswered when the route ended (interrupted)']);
+    assert.deepEqual(gapsOf([exit('blocked', { unanswered: ['plan-unaccepted'] })]), ['The route ended blocked', 'plan-unaccepted: unanswered when the route ended (blocked)']);
+    assert.deepEqual(gapsOf([exit('interrupted')]), []);
   });
 
 
@@ -67,6 +101,28 @@ describe('gapsOf: checks never claim more than the ledger says', () => {
     assert.deepEqual(gapsOf([check({}), check({ exit: 1 })]), [`web/unit: ${pointer(1)}`]);
   });
 
+  it('B8 B10 a failure is one line carrying the pointer, and a run of another phase of the same key does not hide it', () => {
+    const limit = (which: string, cause: string, fields: object = {}) => entry('limit', { route: 'r', which, count: 1, step: 'change', cause, key: 'web/unit', files: [], ...fields });
+    const red = check({ phase: 'green', exit: 1 });
+    assert.deepEqual(gapsOf([red, limit('green-unproven', 'nonzero-exit')]), [`web/unit failed during the change and no later run passed on these files (${pointer(1)})`]);
+    const passedRed = check({ phase: 'red', exit: 0 });
+    assert.deepEqual(gapsOf([red, limit('green-unproven', 'nonzero-exit'), passedRed, limit('red-unproven', 'zero-exit')]), [
+      `web/unit failed during the change and no later run passed on these files (${pointer(1)})`,
+      `web/unit passed during the change: the new tests do not fail before the change (${pointer(0)})`,
+    ]);
+    assert.deepEqual(gapsOf([red, passedRed]), [`web/unit: ${pointer(1)}`, `web/unit: ${pointer(0)}`], 'with no limit line the run is told on its own line');
+  });
+
+  it('a red-phase run that failed is proven: no gap for it; one that passed names the gap whatever the later runs of other phases', () => {
+    assert.deepEqual(gapsOf([check({ phase: 'red', exit: 1 })]), []);
+    const unproven = (fields: object = {}) => entry('limit', { route: 'r', which: 'red-unproven', count: 1, step: 'tests', cause: 'zero-exit', key: 'web/unit', files: ['a.spec.ts'], ...fields });
+    assert.deepEqual(gapsOf([check({ phase: 'red', exit: 0, files: ['a.spec.ts'] }), unproven()]), [
+      `web/unit passed during the tests: the new tests do not fail before the change (${pointer(0)})`,
+    ]);
+    assert.deepEqual(gapsOf([unproven(), check({ phase: 'red', exit: 1, files: ['a.spec.ts'] })]), [], 'a later red run that failed covers it');
+    assert.deepEqual(gapsOf([unproven({ cause: 'not-run' })]), ['web/unit could not run during the tests']);
+  });
+
   it('a red run names the file holding its whole output, with its size', () => {
     const red = check({ exit: 1, output: '.ambicode/tasks/t/checks/web-unit_1.log', bytes: 90 });
     assert.deepEqual(gapsOf([red]), ['web/unit: last run: exit 1; 90 bytes of output in .ambicode/tasks/t/checks/web-unit_1.log']);
@@ -76,7 +132,6 @@ describe('gapsOf: checks never claim more than the ledger says', () => {
     const long = `${'a long line of tool output; '.repeat(20)}end`;
     const gaps = gapsOf([
       entry('limit', { route: 'r', which: 'note-not-saved', message: long }),
-      entry('limit', { route: 'r', which: 'report-not-saved', message: long }),
       entry('limit', { route: 'r', which: 'hook-error', event: long, message: long }),
       entry('declined', { route: 'r', gate: long, instance: null, answer: long, via: 'hook', reason: long }),
       entry('exit', { route: 'r', reason: 'blocked', detail: long }),
@@ -92,7 +147,7 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
   it('lists declines, defaults with their via, limits, missing sources, a reviewer that did not run and a model-set headless', () => {
     const gaps = gapsOf([
       route({ mode: 'headless', channel: 'cli', trusted: false }),
-      entry('declined', { route: 'r', gate: 'review-offer', instance: null, answer: 'run', via: 'flag', reason: 'acting-needs-human' }),
+      entry('declined', { route: 'r', gate: 'checks-offer', instance: null, answer: 'run', via: 'flag', reason: 'acting-needs-human' }),
       entry('default-taken', { route: 'r', gate: 'scope', instance: null, answer: 'out of scope', via: 'never-asked' }),
       entry('default-taken', { route: 'r', gate: 'plan-accept', instance: null, answer: 'Reject', via: 'headless' }),
       entry('limit', { route: 'r', which: 'repeat', count: 2, step: 'ground' }),
@@ -100,7 +155,7 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
       entry('review', { reviewId: 'local_2', status: 'partial', reviewerRan: false, findings: 0, omissions: 3 }),
     ]).join('\n');
     for (const expected of [
-      /review-offer: declined "run" \(acting-needs-human\)/,
+      /checks-offer: declined "run" \(acting-needs-human\)/,
       /scope: default taken, "out of scope" \(never-asked\)/,
       /plan-accept: default taken, "Reject" \(headless\)/,
       /A step was repeated 2 times and stopped there/,
@@ -110,14 +165,44 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
     ]) assert.match(gaps, expected);
   });
 
-  it('a trusted headless start and a complete review are not listed', () => {
-    assert.deepEqual(gapsOf([route({ mode: 'headless', channel: 'hook', trusted: true }), entry('review', { reviewId: 'r', status: 'complete', reviewerRan: true })]), []);
+  it('a trusted headless start lists no untrusted-start line; a complete review is not listed', () => {
+    assert.deepEqual(gapsOf([route({ skill: 'plan', mode: 'headless', channel: 'hook', trusted: true }), entry('review', { reviewId: 'r', status: 'complete', reviewerRan: true })]), []);
+    assert.deepEqual(gapsOf([route({ mode: 'headless', channel: 'hook', trusted: true }), entry('review', { reviewId: 'r', status: 'complete', reviewerRan: true })]), ['The independent review was not run: the run was headless']);
   });
 
-  it('a skipped review-offer is no gap line; a default-taken one is still listed as taken; run is not', () => {
-    assert.deepEqual(gapsOf([offer('acceptance', 'skip — verification incomplete', { instance: 'i', via: 'hook' })]), []);
-    assert.deepEqual(gapsOf([offer('default-taken', 'skip — verification incomplete')]), ['review-offer: default taken, "skip — verification incomplete" (headless)']);
-    assert.deepEqual(gapsOf([offer('acceptance', 'run', { instance: 'i', via: 'hook' })]), []);
+  it('a headless task start states the independent review was not run; a plan start or an interactive task start does not', () => {
+    const headless = gapsOf([route({ mode: 'headless', channel: 'hook', trusted: true })]);
+    assert.equal(headless.length, 1);
+    assert.match(headless[0]!, /independent review.*not run.*headless/i);
+    assert.deepEqual(gapsOf([route({ skill: 'plan', mode: 'headless', channel: 'hook', trusted: true })]), []);
+    assert.deepEqual(gapsOf([route({ mode: 'interactive' })]), []);
+  });
+
+  it('a headless task start with --no-review gives the --no-review line only', () => {
+    assert.deepEqual(gapsOf([route({ mode: 'headless', channel: 'hook', trusted: true, args: { noReview: true } })]), ['review skipped (--no-review)']);
+  });
+
+  it('a declined or default-taken check-only-unauthorized names the key and files of its print, or the whole project', () => {
+    const print = (files: string[]) => entry('gate', { id: 'p', route: 'r', gate: 'check-only-unauthorized', values: { key: ['app/e2e'], files } });
+    const taken = entry('default-taken', { route: 'r', gate: 'check-only-unauthorized', instance: 'p', answer: 'decline', via: 'headless' });
+    assert.deepEqual(gapsOf([print(['src/a.ts']), taken]), ['check-only-unauthorized: default taken, "decline" (headless) for app/e2e on src/a.ts']);
+    assert.deepEqual(gapsOf([print([]), taken]), ['check-only-unauthorized: default taken, "decline" (headless) for app/e2e on the whole project']);
+    const declined = entry('declined', { route: 'r', gate: 'check-only-unauthorized', instance: 'p', answer: 'decline', via: 'flag' });
+    assert.deepEqual(gapsOf([print([]), declined]), ['check-only-unauthorized: declined "decline" for app/e2e on the whole project']);
+  });
+
+  it('an interactive decline of check-only-unauthorized is listed like a declined entry; run is not', () => {
+    const print = entry('gate', { id: 'p', route: 'r', gate: 'check-only-unauthorized', values: { key: ['app/e2e'], files: ['src/a.ts'] } });
+    const answer = (value: string) => entry('acceptance', { route: 'r', gate: 'check-only-unauthorized', instance: 'p', answer: value, via: 'hook' });
+    assert.deepEqual(gapsOf([print, answer('decline')]), ['check-only-unauthorized: declined "decline" for app/e2e on src/a.ts']);
+    assert.deepEqual(gapsOf([print, answer('run')]), []);
+  });
+
+  it('a skipped checks-offer lists the keys of its print as skipped; a run answer adds no line', () => {
+    const print = entry('gate', { id: 'p', route: 'r', gate: 'checks-offer', values: { key: ['app/unit', 'app/typecheck'] } });
+    assert.deepEqual(gapsOf([print, offer('acceptance', 'skip — verification incomplete', { instance: 'p', via: 'hook' })]), ['checks skipped: app/unit, app/typecheck — verification incomplete']);
+    assert.deepEqual(gapsOf([offer('acceptance', 'skip — verification incomplete', { instance: 'p', via: 'hook' })]), ['checks skipped — verification incomplete']);
+    assert.deepEqual(gapsOf([print, offer('acceptance', 'run', { instance: 'p', via: 'hook' })]), []);
   });
 
   it('an unbound skip answer is not counted as a bound one', () => {
@@ -130,10 +215,18 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
 
   it('a format that failed lists the key and outcome; formatted does not; an unconfigured formatter is no gap but is stated once as a fact', () => {
     const format = (outcome: string): LedgerEntry => entry('format', { key: 'app/format', files: [], exit: null, outcome });
-    for (const outcome of ['failed', 'refused']) assert.deepEqual(gapsOf([format(outcome)]), [`not formatted: app/format (${outcome})`]);
+    assert.deepEqual(gapsOf([format('refused')]), ['not formatted: app/format (refused)']);
+    assert.deepEqual(gapsOf([format('failed')]), ['format run of app/format failed']);
     assert.deepEqual(gapsOf([format('formatted'), format('unconfigured')]), []);
     assert.deepEqual(checkFacts([format('unconfigured'), format('unconfigured')]), ['no formatter configured']);
     assert.deepEqual(checkFacts([format('formatted')]), []);
+  });
+
+  it('B6 a failed format names its output file, or says why the formatter did not run', () => {
+    const format = (fields: object): LedgerEntry => entry('format', { key: 'app/format', files: [], outcome: 'failed', ...fields });
+    assert.deepEqual(gapsOf([format({ exit: 2, output: '.ambicode/tasks/t/checks/app-format_1.log', bytes: 9 })]), ['format run of app/format failed: exit 2; 9 bytes of output in .ambicode/tasks/t/checks/app-format_1.log; files may have been written']);
+    assert.deepEqual(gapsOf([format({ exit: null, detail: 'the formatter timed out', output: '.ambicode/tasks/t/checks/app-format_1.log', bytes: 5 })]), ['format run of app/format failed: the formatter timed out; 5 bytes of output in .ambicode/tasks/t/checks/app-format_1.log; files may have been written']);
+    assert.deepEqual(gapsOf([format({ exit: null, detail: 'The check could not be started: spawn sh ENOENT.' })]), ['format run of app/format failed: The check could not be started: spawn sh ENOENT.']);
   });
 
   it('missing-produces at any step reads as a generic limit; the Stop hook own block is not a gap', () => {
@@ -154,11 +247,13 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
     assert.equal(gapsOf(entries).length, 3);
   });
 
-  it('a green-unproven limit is dropped once a later green check passed in the same step, kept when none did or the pass came in another step', () => {
-    const limit = (): LedgerEntry => entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: ['service', 'test'] });
-    assert.deepEqual(gapsOf([route(), check({ exit: 1 }), limit(), check({ exit: 0, files: ['service', 'repository', 'test'] })]), []);
-    assert.match(gapsOf([route(), check({ exit: 1 }), limit()]).join(), /web\/unit failed during the change and no later run passed/);
-    assert.match(gapsOf([route(), check({ exit: 1 }), limit(), entry('step', { step: 'fix', status: 'delivered' }), check({ exit: 0 })]).join(), /web\/unit failed during the change and no later run passed/);
+  it('a green-unproven limit is dropped once any later green check of the key passes on files covering the failed ones, in whatever step; kept when none did', () => {
+    const four = ['main/a.json', 'main/b.json', 'main/c.ts', 'main/d.ts'];
+    const limit = (): LedgerEntry => entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: four });
+    assert.deepEqual(gapsOf([route(), check({ exit: 1, files: four }), limit(), check({ exit: 0, files: [...four, 'main/e.ts'] })]), []);
+    // The 5945 shape: the red run in change, then the fix step's own pass on a superset.
+    assert.deepEqual(gapsOf([route(), check({ exit: 1, files: four }), limit(), entry('step', { step: 'format', status: 'completed' }), entry('step', { step: 'fix', status: 'delivered' }), check({ exit: 0, files: [...four, 'x/1.ts', 'x/2.ts', 'x/3.ts', 'x/4.ts', 'x/5.ts'] })]), []);
+    assert.match(gapsOf([route(), check({ exit: 1, files: four }), limit()]).join(), /web\/unit failed during the change and no later run passed/);
   });
 
   it('a green-unproven limit survives a pass on a disjoint file or another check key', () => {
@@ -167,6 +262,45 @@ describe('gapsOf: what was skipped, declined or limited is visible', () => {
     assert.match(gapsOf([route(), failed, limit, check({ exit: 0, files: ['other'] })]).join(), /web\/unit failed during the change and no later run passed/);
     assert.match(gapsOf([route(), failed, limit, check({ exit: 0, key: 'web/lint', files: ['service', 'test'] })]).join(), /web\/unit failed during the change and no later run passed/);
     assert.match(gapsOf([route(), failed, limit, check({ exit: 0, files: ['service'] })]).join(), /web\/unit failed during the change and no later run passed/);
+  });
+
+  it('a check limit that records its key and files names them and is cleared by a later covering pass of that key; without the pass, or without a key, the gap stays', () => {
+    const four = ['main/a.ts', 'main/b.ts', 'main/c.ts', 'main/d.ts'];
+    const limit = (fields: object = { key: 'web/unit', files: four, phase: 'green' }): LedgerEntry => entry('limit', { route: 'r', which: 'check', count: 2, step: 'change', ...fields });
+    const named = /web\/unit not run during the change: 2 green checks had already run in the step \(main\/a\.ts, main\/b\.ts, main\/c\.ts, main\/d\.ts\)/;
+    assert.deepEqual(gapsOf([route(), check({ exit: 1, files: four }), limit(), check({ exit: 0, files: [...four, 'main/e.ts'] })]), []);
+    assert.match(gapsOf([route(), check({ exit: 1, files: four }), limit()]).join(), named);
+    assert.match(gapsOf([route(), check({ exit: 1, files: four }), limit({}), check({ exit: 0, files: four })]).join(), /Checks kept failing during the change: stopped after 2 attempts/);
+    assert.match(gapsOf([route(), check({ exit: 1, files: four }), limit(), check({ exit: 0, files: ['main/a.ts'] })]).join(), named);
+    assert.match(gapsOf([route(), check({ exit: 1, files: four }), limit(), check({ exit: 0, phase: 'red', files: four })]).join(), named);
+    assert.match(gapsOf([route(), limit({ key: 'web/lint', files: [], phase: 'green' })]).join(), /web\/lint not run during the change: 2 green checks had already run in the step \(whole project\)/);
+  });
+
+  it('B17 Checks does not say a key passed while its unproven limit stands: it names the files the pass did not cover', () => {
+    const four = ['main/a.ts', 'main/b.ts', 'main/c.ts', 'main/d.ts'];
+    const limit = entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: four });
+    const subset = [route(), check({ exit: 1, files: four }), limit, check({ exit: 0, files: ['main/a.ts', 'main/b.ts'] })];
+    assert.deepEqual(checkFacts(subset), ['web/unit: passed on main/a.ts, main/b.ts, not on main/c.ts, main/d.ts']);
+    assert.match(factsOf(subset), /Checks\n- web\/unit: passed on main\/a\.ts, main\/b\.ts, not on main\/c\.ts, main\/d\.ts\nNot verified\n- web\/unit failed during the change/);
+    assert.deepEqual(checkFacts([route(), check({ exit: 1, files: four }), limit, check({ exit: 0, files: [...four, 'main/e.ts'] })]), ['web/unit: passed']);
+    assert.deepEqual(checkFacts(subset, (candidate) => candidate !== limit), ['web/unit: passed'], 'a superseded limit says nothing');
+    const whole = entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: [] });
+    assert.deepEqual(checkFacts([route(), check({ exit: 1 }), whole, check({ exit: 0, files: ['main/a.ts'] })]), ['web/unit: passed on main/a.ts, not on the whole project']);
+  });
+
+  it('a failure on the whole project (no files) is proven only by a later pass on the whole project; one on a file does not', () => {
+    const limit = entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: [] });
+    const failed = check({ exit: 1, files: [] });
+    assert.match(gapsOf([route(), failed, limit, check({ exit: 0, files: ['main/a.ts'] })]).join(), /web\/unit failed during the change/);
+    assert.deepEqual(gapsOf([route(), failed, limit, check({ exit: 0, files: ['main/a.ts'] }), check({ exit: 0, files: [] })]), []);
+  });
+
+  it('a pass a revise superseded does not clear a limit', () => {
+    const limit = entry('limit', { route: 'r', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'web/unit', files: ['main/a.ts'] });
+    const superseded = check({ exit: 0, files: ['main/a.ts'] });
+    const entries = [route(), check({ exit: 1, files: ['main/a.ts'] }), limit, superseded];
+    assert.deepEqual(gapsOf(entries), []);
+    assert.match(gapsOf(entries, (item) => item !== superseded).join(), /web\/unit failed during the change/);
   });
 
   it('a recorded review replaces the pending entry of the same id, so the gaps no longer say the reviewer did not run', () => {
@@ -183,15 +317,22 @@ describe('the facts the final message copies', () => {
     assert.deepEqual(checkFacts([check({ phase: 'green', exit: 1 }), check({ key: 'web/lint', exit: 1 }), check({})]), ['web/unit: passed', 'web/lint: failed exit 1']);
   });
 
+  it('a run whose command the shell could not start says so, in either phase, and is not "failed"', () => {
+    assert.deepEqual(checkFacts([check({ phase: 'green', exit: 127 }), check({ key: 'web/lint', phase: 'red', exit: 126 })]), ['web/unit: did not start (exit 127)', 'web/lint red: did not start (exit 126)']);
+  });
+
+  it('a red-phase run is its own line: the failure it was written to show, or that the tests passed before the change', () => {
+    assert.deepEqual(checkFacts([check({ phase: 'red', exit: 1 }), check({})]), ['web/unit red: exit 1', 'web/unit: passed']);
+    assert.deepEqual(checkFacts([check({ phase: 'red', exit: 0 })]), ['web/unit red: passed before the change']);
+  });
+
   it('counts findings, what the fix rounds took, and how the re-review ended', () => {
     assert.equal(reviewFact([review('a', 0)]), 'no findings');
     assert.equal(reviewFact([review('a', 1), review('b', 0)]), '1 finding, re-review clean');
     assert.equal(reviewFact([review('a', 3), review('b', 2)]), '3 findings, re-review 2 open');
     assert.equal(reviewFact([review('a', 3)]), '3 findings, re-review not run');
     assert.equal(reviewFact([review('a', 1), entry('default-taken', { route: 'r', gate: 'review-again', instance: 'i', answer: 'skip', via: 'headless' })]), '1 finding, re-review skipped by default (headless)');
-    assert.equal(reviewFact([offer('default-taken', 'skip — verification incomplete')]), null);
     assert.equal(reviewFact([review('a', 1), entry('acceptance', { route: 'r', gate: 'review-again', instance: 'i', answer: 'skip', via: 'hook' })]), '1 finding, re-review skipped by you');
-    assert.equal(reviewFact([offer('acceptance', 'skip — verification incomplete', { instance: 'i', via: 'hook' })]), null);
     assert.equal(reviewFact([]), null);
   });
 
@@ -200,6 +341,10 @@ describe('the facts the final message copies', () => {
     assert.equal(factsOf([{ id: 'b', at: 't', kind: 'baseline', runnable: 0 } as LedgerEntry]), 'Checks\n- no check ran');
     assert.equal(factsOf([{ id: 'b', at: 't', kind: 'baseline', runnable: 2 } as LedgerEntry]), 'Checks\n- no check ran');
     assert.equal(factsOf([], undefined, { checks: false }), '');
+    const unconfigured = entry('format', { key: 'web/format', outcome: 'unconfigured' });
+    const lines = factsOf([unconfigured]).split('\n');
+    assert.ok(lines.includes('- no check ran') && lines.includes('- no formatter configured'), lines.join('\n'));
+    assert.equal(factsOf([check({}), unconfigured]), 'Checks\n- web/unit: passed\n- no formatter configured');
     assert.equal(factsOf([check({ exit: 1 })]), `Checks\n- web/unit: failed exit 1\nNot verified\n- web/unit: ${pointer(1)}`);
   });
   it('a re-review that errored or came back partial never reads as clean', () => {
@@ -228,10 +373,105 @@ describe('the facts the final message copies', () => {
     ]);
     assert.deepEqual(gaps, [
       'Checks kept failing during formatting: stopped after 5 attempts',
-      'web/unit failed during the change and no later run passed on the same files',
+      'web/unit failed during the change and no later run passed on these files',
       'web/lint could not run during the fix',
       'A step was repeated 2 times and stopped there',
     ]);
     for (const line of gaps) assert.doesNotMatch(line, /\blimit\b|\bat (format|change|fix|ground)\b/);
+  });
+});
+
+describe('gapsOf: test cases removed', () => {
+  const worker = (summary: object, outcome = 'ran'): LedgerEntry => entry('worker', { worker: 'test-removal', outcome, ms: 0, artifact: null, summary });
+  it('lists the newest check only, one line per file, a failed check as not checked, and nothing when none were removed', () => {
+    assert.deepEqual(gapsOf([worker({ testsRemoved: [{ path: 'a.spec.ts', count: 3 }, { path: 'b.spec.ts', count: 1 }] })]), ['test cases removed and not re-added: a.spec.ts (3)', 'test cases removed and not re-added: b.spec.ts (1)']);
+    assert.deepEqual(gapsOf([worker({ testsRemoved: [{ path: 'a.spec.ts', count: 3 }] }), worker({ testsRemoved: [{ path: 'a.spec.ts', count: 1 }] })]), ['test cases removed and not re-added: a.spec.ts (1)']);
+    assert.deepEqual(gapsOf([worker({ testsRemoved: [{ path: 'a.spec.ts', count: 3 }] }), worker({ testsRemoved: [] })]), []);
+    assert.deepEqual(gapsOf([worker({ reason: 'git diff failed' }, 'skipped')]), ['test cases removed: not checked (git diff failed)']);
+    assert.deepEqual(gapsOf([worker({ testsRemoved: [], filesChanged: 0 })]), ['no file changed']);
+    assert.deepEqual(gapsOf([worker({ testsRemoved: [], filesUnknown: 'no baseline was recorded' })]), ['files changed: unknown (no baseline was recorded)']);
+  });
+});
+
+describe('gapsOf: the implementer\'s Gaps lines', () => {
+  const changed = (gaps: string[], fields: object = {}): LedgerEntry => entry('note', { note: 'changed', path: 'changed_1.md', contentHash: 'h', gaps, ...fields });
+  it('lists the Gaps of every round\'s changed note, and drops one a later revise superseded', () => {
+    assert.deepEqual(gapsOf([changed(['tests not written: no test key can run']), changed(['the null list is not handled'])]), ['tests not written: no test key can run', 'the null list is not handled']);
+    const first = changed(['superseded']);
+    assert.deepEqual(gapsOf([first, changed(['stands'])], (item) => item !== first), ['stands']);
+    assert.deepEqual(gapsOf([changed([])]), []);
+  });
+
+  it('gapLinesOf reads each Gaps: line and its bullets, and takes none as no gap', () => {
+    assert.deepEqual(gapLinesOf('Changed:\n- a.ts — x\nChecks: unit: passed\nGaps: none'), []);
+    assert.deepEqual(gapLinesOf('Gaps: one thing\n### Cross Boundary\n- a.ts:1 — cause'), ['one thing']);
+    assert.deepEqual(gapLinesOf('Iteration 1:\nGaps:\n- first\n- second\nIteration 2:\nGaps: third.'), ['first', 'second', 'third.']);
+  });
+
+  it('gapLinesOf keeps the bullets under an inline gap, and the bullets after a blank line under a bare Gaps:', () => {
+    assert.deepEqual(gapLinesOf('Gaps: tests not run\n- no e2e\n- lint skipped\n### Cross Boundary\n- a.ts:1 — cause'), ['tests not run', 'no e2e', 'lint skipped']);
+    assert.deepEqual(gapLinesOf('Gaps:\n\n- first\n- second\n\nnot a gap'), ['first', 'second']);
+    assert.deepEqual(gapLinesOf('Gaps: none\n- not a gap'), []);
+    assert.deepEqual(gapLinesOf('Gaps: tests not run\n\n- no e2e\n\n- lint skipped\n\nChanged:\n- a.ts — x'), ['tests not run', 'no e2e', 'lint skipped']);
+  });
+});
+
+describe('taskReportOf', () => {
+  const verdict = (summary: object): LedgerEntry => entry('worker', { worker: 'test-removal', outcome: 'ran', ms: 0, artifact: null, summary: { testsRemoved: [], ...summary } });
+  const note = (path: string): LedgerEntry => entry('note', { note: 'changed', path, contentHash: 'h', gaps: [] });
+  const files: Record<string, string> = {
+    'one.md': 'Changed:\n- src/a.ts:2 — guard the empty list.\n- src/b.ts — new helper.\nChecks: unit: passed\nGaps: none\n### Cross Boundary\n- src/c.ts:9 — read the guard.',
+    'two.md': 'Tests:\n- src/a.test.ts — a case for the guard.\nGaps: none',
+    'three.md': 'Changed:\n- main/assets/i18n/en.json and en.original.json — new keys.\n- main/a.ts — uses the new keys.\nGaps: none',
+  };
+  const render = (entries: LedgerEntry[]): Promise<string> => taskReportOf([entries, () => true], { checks: true }, async (file) => files[file] ?? null);
+
+  it('lists each touched path with the lines written for it, a bare path without one, and the Cross Boundary lines as written', async () => {
+    const report = await render([verdict({ filesChanged: 3, touched: ['src/a.test.ts', 'src/a.ts', 'src/z.ts'] }), note('one.md'), note('two.md'), entry('check', { key: 'app/unit', phase: 'green', exit: 0 })]);
+    assert.equal(report, '# Task report\n**Done**\n- src/a.test.ts — a case for the guard.\n- src/a.ts:2 — guard the empty list.\n- src/z.ts\n- src/b.ts — new helper.\n### Cross Boundary\n- src/c.ts:9 — read the guard.\nChecks\n- app/unit: passed');
+  });
+
+  it('a touched path named inside a bullet, bare after a sibling path of the same directory, is not listed again; a bullet naming two touched paths shows once', async () => {
+    const i18n = ['main/assets/i18n/en.json', 'main/assets/i18n/en.original.json'];
+    const kept = '# Task report\n**Done**\n- main/a.ts — uses the new keys.\n- main/assets/i18n/en.json and en.original.json — new keys.\nChecks\n- no check ran';
+    assert.match(await render([verdict({ filesChanged: 3, touched: ['main/a.ts', ...i18n] }), note('three.md'), note('three.md')]), /^# Task report\n\*\*Done\*\*\n- main\/a\.ts — uses the new keys\.\n- main\/assets\/i18n\/en\.json and en\.original\.json — new keys\.\nChecks\n/);
+    assert.equal(await render([verdict({ filesChanged: 3, touched: ['main/a.ts', ...i18n] }), note('three.md')]), kept);
+    // The same basename in another directory is a different file: it keeps its own line.
+    assert.match(await render([verdict({ filesChanged: 2, touched: [i18n[0]!, 'other/en.original.json'] }), note('three.md')]), /\n- other\/en\.original\.json\n/);
+  });
+
+  it('a bullet that only mentions a touched file by its bare name does not stand for that file: it keeps its own line', async () => {
+    const out = await taskReportOf([[verdict({ filesChanged: 2, touched: ['src/a/foo.ts', 'src/a/bar.ts'] }), note('x.md')], () => true], { checks: true }, async () => 'Changed:\n- src/a/bar.ts — calls foo.ts.\nGaps: none');
+    assert.match(out, /\n- src\/a\/foo\.ts\n- src\/a\/bar\.ts — calls foo\.ts\.\n/);
+  });
+
+  it('a bare name listed before the sibling path it is listed with stands for its file; one followed by a comma and prose does not', async () => {
+    const run = (bullet: string) => taskReportOf([[verdict({ filesChanged: 2, touched: ['src/a/x.ts', 'src/a/y.ts'] }), note('x.md')], () => true], { checks: true }, async () => `Changed:\n- ${bullet}\nGaps: none`);
+    assert.match(await run('y.ts and src/a/x.ts were edited'), /^# Task report\n\*\*Done\*\*\n- y\.ts and src\/a\/x\.ts were edited\nChecks/);
+    assert.match(await run('src/a/x.ts calls y.ts, which stays'), /\n- src\/a\/x\.ts calls y\.ts, which stays\n- src\/a\/y\.ts\n/);
+  });
+
+  it('a bullet writing the path as ./src/a.ts or src\\a.ts names the touched src/a.ts; a.ts does not name data.ts', async () => {
+    for (const bullet of ['./src/a.ts — one.', 'src\\a.ts — one.', 'see `./src/a.ts` — one.']) {
+      const text = `Changed:\n- ${bullet}\nGaps: none`;
+      const out = await taskReportOf([[verdict({ filesChanged: 1, touched: ['src/a.ts'] }), note('x.md')], () => true], { checks: true }, async () => text);
+      assert.match(out, new RegExp(`^# Task report\\n\\*\\*Done\\*\\*\\n- ${bullet.replace(/[.\\\\]/g, '\\$&')}\\nChecks`), bullet);
+    }
+    const out = await taskReportOf([[verdict({ filesChanged: 1, touched: ['src/data.ts'] }), note('x.md')], () => true], { checks: true }, async () => 'Changed:\n- a.ts — one.\nGaps: none');
+    assert.match(out, /\n- src\/data\.ts\n- a\.ts — one\.\n/);
+  });
+
+  it('states the unknown files without a pointer when the route ended before any verdict, and with one when the verdict recorded the reason', async () => {
+    assert.match(await render([]), /^# Task report\n\*\*Done\*\*\nFiles changed: unknown \(the route ended before the verdict\)\.\n/);
+    assert.doesNotMatch(await render([]), /see Not verified/);
+  });
+
+  it('keeps the implementers\' Changed lines under Done when the verdict found no touched file', async () => {
+    assert.match(await render([verdict({ filesChanged: 0, touched: [] }), note('one.md')]), /^# Task report\n\*\*Done\*\*\nNo file changed\.\n- src\/a\.ts:2 — guard the empty list\.\n- src\/b\.ts — new helper\.\n/);
+  });
+
+  it('says No file changed. when none was touched, and that the files are unknown when the verdict could not tell', async () => {
+    assert.match(await render([verdict({ filesChanged: 0, touched: [] })]), /^# Task report\n\*\*Done\*\*\nNo file changed\.\nChecks\n- no check ran\nNot verified\n- no file changed$/);
+    assert.match(await render([verdict({ filesUnknown: 'HEAD moved since the baseline' })]), /^# Task report\n\*\*Done\*\*\nFiles changed: unknown \(see Not verified\)\.\n/);
   });
 });

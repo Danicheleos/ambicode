@@ -4,7 +4,8 @@ import type { RouteFixture } from '#testing/fixtures/route-fixture';
 import { checkFixture, CHECK_CONFIG, CHECK_TASK } from '#testing/fixtures/check-fixture';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { runCheckOnly } from './check-command.ts';
+import { proves, redRuns, runCheckOnly } from './check-command.ts';
+import type { LedgerEntry } from '#types/modules/evidence';
 import { AmbicodeError } from '#util/errors';
 import { SESSION_A } from '#testing/fixtures/ids';
 
@@ -16,7 +17,7 @@ describe('check --name (07-C)', () => {
     const { fx, check } = await checkFixture();
     try {
       await assert.rejects(check({ phase: 'blue' as never }), code('bad-argument'));
-      await assert.rejects(check({ phase: 'red' as never }), code('bad-argument'));
+      await assert.rejects(check({ phase: 'refactor' as never }), code('bad-argument'));
       await assert.rejects(check({ name: 'nope' }), code('bad-argument'));
       await assert.rejects(check({ project: 'web' }), code('unknown-project'));
     } finally {
@@ -25,7 +26,7 @@ describe('check --name (07-C)', () => {
   });
 
   it('an unknown check name lists every configured key and marks the ones with no command', async () => {
-    const nulls = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}" }', 'unit: { all: null, file: null }').replace('lint: { all: "eslint .", file: "eslint {file}" }', 'lint: { all: null, file: null }');
+    const nulls = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}", tests: true }', 'unit: { all: null, file: null }').replace('lint: { all: "eslint .", file: "eslint {file}" }', 'lint: { all: null, file: null }');
     const { fx, check } = await checkFixture({ config: nulls });
     try {
       await assert.rejects(check({ name: 'pytest' }), (error: unknown) => {
@@ -39,7 +40,7 @@ describe('check --name (07-C)', () => {
   });
 
   it('a check configured as bare null is listed as having no command', async () => {
-    const bare = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}" }', 'unit: null');
+    const bare = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}", tests: true }', 'unit: null');
     assert.notEqual(bare, CHECK_CONFIG);
     const { fx, check } = await checkFixture({ config: bare });
     try {
@@ -100,6 +101,35 @@ describe('check --name (07-C)', () => {
     }
   });
 
+  it('B4 --project X with a file of another project refuses, runs nothing and records nothing under X', async () => {
+    const two = `${CHECK_CONFIG}  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null }, checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
+    const { fx, start, check, runner } = await checkFixture({ config: two });
+    try {
+      await start();
+      await fx.repo.write('web/x.ts', 'x\n');
+      await assert.rejects(check({ project: 'app', files: ['web/x.ts'] }), (error: unknown) => code('bad-argument')(error) && /web\/x\.ts.*web.*not.*app/s.test((error as Error).message));
+      assert.deepEqual(runner.calls, []);
+      assert.deepEqual(await kinds(fx, 'check'), []);
+      await check({ project: 'web', files: ['web/x.ts'] });
+      assert.deepEqual((await kinds(fx, 'check')).map((entry) => entry['key']), ['web/unit']);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('R4 --project web with a file in no project refuses with bad-argument and runs nothing', async () => {
+    const rooted = `${CHECK_CONFIG.replace('root: "."', 'root: "app"')}  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null }, checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
+    const { fx, start, check, runner } = await checkFixture({ config: rooted });
+    try {
+      await start();
+      await assert.rejects(check({ project: 'web', files: ['src/a.spec.ts'] }), (error: unknown) => code('bad-argument')(error) && /src\/a\.spec\.ts belongs to no project, not "web"/.test((error as Error).message));
+      assert.deepEqual(runner.calls, []);
+      assert.deepEqual(await kinds(fx, 'check'), []);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
   it('--file typed from the shell directory above the repository names the repo file; a path that exists nowhere stays as typed', async () => {
     const { fx, start, deps, runner } = await checkFixture();
     try {
@@ -142,6 +172,63 @@ describe('check --name (07-C)', () => {
       const limits = await kinds(fx, 'limit');
       assert.deepEqual(limits.map((entry) => [entry['which'], entry['cause'], entry['step']]), [['green-unproven', 'nonzero-exit', 'change']]);
       assert.deepEqual([limits[0]?.['key'], limits[0]?.['files']], ['app/unit', ['src/a.spec.ts']]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('a red run of a key that is not a test key is refused before anything runs: the red phase proves tests', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      await assert.rejects(check({ name: 'e2e', phase: 'red' }), (error: unknown) => error instanceof AmbicodeError && error.code === 'bad-argument' && /not a test key.*tests: true/.test(error.message));
+      assert.deepEqual([runner.calls.length, (await kinds(fx, 'check')).length], [0, 0]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('a red run that exits non-zero is proven and leaves no limit; one that exits 0 appends limit red-unproven with cause zero-exit', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      runner.out = { exitCode: 1, stdout: 'Tests:       1 failed, 1 total\n' };
+      const failing = await check({ phase: 'red' });
+      assert.ok(failing.outcome === 'ran' && failing.proof.proven);
+      assert.equal((await kinds(fx, 'check'))[0]?.['phase'], 'red');
+      assert.deepEqual(await kinds(fx, 'limit'), []);
+      runner.out = { exitCode: 0, stdout: 'Tests:       1 passed, 1 total\n' };
+      const passing = await check({ phase: 'red' });
+      assert.ok(passing.outcome === 'ran' && !passing.proof.proven && passing.proof.cause === 'zero-exit');
+      const limits = await kinds(fx, 'limit');
+      assert.deepEqual(limits.map((entry) => [entry['which'], entry['cause']]), [['red-unproven', 'zero-exit']]);
+      assert.deepEqual([limits[0]?.['key'], limits[0]?.['files']], ['app/unit', ['src/a.spec.ts']]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('an exit that means the shell could not start the command proves neither phase', () => {
+    for (const exit of [127, 126, 9009]) assert.deepEqual([proves('red', exit), proves('green', exit)], [false, false], `exit ${exit}`);
+    assert.deepEqual([proves('red', 1), proves('green', 0)], [true, true]);
+  });
+
+  it('a later red run that did not start leaves the earlier proven red standing in redRuns', () => {
+    const run = (id: string, exit: number): LedgerEntry => ({ id, at: '2026-10-05T10:00:00.000Z', kind: 'check', key: 'app/unit', files: ['src/a.spec.ts'], phase: 'red', exit });
+    assert.deepEqual(redRuns([run('c1', 1), run('c2', 127)]).map((entry) => entry.id), ['c1']);
+    assert.deepEqual(redRuns([run('c1', 1), run('c2', 2)]).map((entry) => entry.id), ['c2']);  });
+
+  it('a red run whose command the shell could not start records the check and its log, then limit red-unproven with cause not-run', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      runner.out = { exitCode: 127, stdout: 'sh: npx: command not found\n' };
+      const result = await check({ phase: 'red' });
+      assert.ok(result.outcome === 'ran' && !result.proof.proven && result.proof.cause === 'not-run');
+      const [entry] = await kinds(fx, 'check');
+      assert.equal(entry?.['exit'], 127);
+      assert.match(await readFile(path.join(fx.repo.root, String(entry?.['output'])), 'utf8'), /command not found/);
+      assert.deepEqual((await kinds(fx, 'limit')).map((each) => [each['which'], each['cause']]), [['red-unproven', 'not-run']]);
     } finally {
       await fx.dispose();
     }
@@ -197,6 +284,21 @@ describe('check --name (07-C)', () => {
       await assert.rejects(check({ phase: 'green' }), code('check-limit'));
       assert.equal(runner.calls.length, 10);
       assert.deepEqual((await kinds(fx, 'limit')).map((entry) => [entry['which'], entry['count']]), [['check', 5]]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('B15 a key refused by the count of another key records its own limit, naming it and the files it asked for', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      runner.out = { exitCode: 0, stdout: 'ok\n' };
+      for (let index = 0; index < 5; index += 1) await check({ phase: 'green' });
+      await assert.rejects(check({ name: 'lint', phase: 'green' }), code('check-limit'));
+      await assert.rejects(check({ name: 'unit', phase: 'green' }), code('check-limit'));
+      await assert.rejects(check({ name: 'lint', phase: 'green' }), code('check-limit'));
+      assert.deepEqual((await kinds(fx, 'limit')).map((entry) => [entry['which'], entry['key'], entry['files']]), [['check', 'app/lint', ['src/a.spec.ts']], ['check', 'app/unit', ['src/a.spec.ts']]]);
     } finally {
       await fx.dispose();
     }

@@ -1,8 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { readLedger } from '#platform/ledger/ledger';
+import { nodeFileSystem } from '#platform/ports/filesystem';
 import type { HookDeps } from '#types/hook';
 import { PLAN_TASK, planFixture, type PlanFixture } from '#testing/fixtures/plan-fixture';
 import { CONFIG , stopRoute } from '#testing/fixtures/route-fixture';
@@ -56,13 +59,42 @@ describe('03-H3 launch', () => {
     }
   });
 
+  it('W2: a launch from the directory above the repository resolves a relative --plan against that directory: the plan is recorded, no note says it names nothing', async () => {
+    const plan = await planFixture();
+    const outer = await mkdtemp(path.join(tmpdir(), 'ambicode-above-'));
+    try {
+      await plan.fx.repo.write('plan.md', '---\nstatus: accepted\n---\n\n# Plan\n\n## Iteration 1\nAdd a limit.\n');
+      await rename(plan.fx.repo.root, path.join(outer, 'app'));
+      const launched = await prompt(plan, '/ambicode:plan add a limit --task ORD-17 --plan app/plan.md', { cwd: outer });
+      assert.doesNotMatch(context(launched), /names no plan/);
+      const heads = (await readLedger(nodeFileSystem, path.join(await realpath(outer), 'app', '.ambicode', 'tasks', PLAN_TASK))).filter((entry) => entry.kind === 'route');
+      assert.equal((heads[0]!['args'] as { plan: string | null }).plan, 'plan.md');
+    } finally {
+      await plan.dispose();
+      await rm(outer, { recursive: true, force: true });
+    }
+  });
+
+  it('R1: a launch from a subdirectory of the repository reads a repository-relative --plan from the repository root, as the plugin prints plan paths', async () => {
+    const plan = await planFixture();
+    try {
+      await plan.fx.repo.write('plan.md', '---\nstatus: accepted\n---\n\n# Plan\n\n## Iteration 1\nAdd a limit.\n');
+      await plan.fx.repo.write('src/orders/keep.ts', 'x\n');
+      const launched = await prompt(plan, '/ambicode:plan add a limit --task ORD-17 --plan plan.md', { cwd: path.join(plan.fx.repo.root, 'src', 'orders') });
+      assert.doesNotMatch(context(launched), /names no plan/);
+      assert.equal(((await plan.fx.kinds(PLAN_TASK, 'route'))[0]!['args'] as { plan: string | null }).plan, 'plan.md');
+    } finally {
+      await plan.dispose();
+    }
+  });
+
   it('03b-M13 takes known options before and after the request, keeps the request as typed, honours a trusted --answer, and states a failure to start', async () => {
     assert.deepEqual(splitLaunch('--headless Add "a limit"\nto  cart --task ORD-17'), { args: ['--headless', '--task', 'ORD-17'], text: 'Add "a limit"\nto  cart' });
     assert.deepEqual(splitLaunch('--headless -x keeps "Bar baz" --task'), { args: ['--headless'], text: '-x keeps "Bar baz" --task' });
     assert.deepEqual(splitLaunch('use --fresh mode --answer \'a=b c\''), { args: ['--answer', 'a=b c'], text: 'use --fresh mode' });
     // Two quoted answers typed in one prompt, one with an em dash (the shape an eval case's prompt uses).
-    assert.deepEqual(splitLaunch('--headless --answer "draft-ok=implement anyway" --answer "review-offer=skip — verification incomplete" Fix the bug'), {
-      args: ['--headless', '--answer', 'draft-ok=implement anyway', '--answer', 'review-offer=skip — verification incomplete'],
+    assert.deepEqual(splitLaunch('--headless --answer "draft-ok=implement anyway" --answer "checks-offer=skip — verification incomplete" Fix the bug'), {
+      args: ['--headless', '--answer', 'draft-ok=implement anyway', '--answer', 'checks-offer=skip — verification incomplete'],
       text: 'Fix the bug',
     });
     const plan = await planFixture();

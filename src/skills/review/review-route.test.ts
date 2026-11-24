@@ -201,6 +201,16 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
       }, { config: UNIT('false {file}') });
     });
 
+    it('a check whose command the shell could not start is marked as not started, not as FAILED, in the brief', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start()).position, 'review-agent');
+        assert.deepEqual((await t.kinds('check')).map((entry) => entry['exit']), [127]);
+        const brief = await readFile(path.join(t.bundle, 'brief.md'), 'utf8');
+        assert.match(brief, /- app\/unit: did not start; on: src\/orders\.ts; exit 127; /);
+        assert.doesNotMatch(brief, /FAILED/);
+      }, { config: UNIT('ambicode-no-such-command {file}') });
+    });
+
     it('no check with a command: nothing runs, no check entry, and the brief says no check was recorded', async () => {
       const none = CHECK_CONFIG.replace(/checks:[\s\S]*$/, 'checks:\n      lint: { all: null, file: null }\n      unit: { all: null, file: null }\n');
       await withReview(async (t) => {

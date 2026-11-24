@@ -108,7 +108,7 @@ export const routeStopCommand: CliCommand = {
     if (reason === undefined || !STOP_REASONS.includes(reason)) throw new AmbicodeError('bad-argument', `--reason is one of ${STOP_REASONS.join(', ')}.`, { field: 'reason' });
     const { engine } = await routeTools(runtime);
     const detail = args.value('detail') ?? undefined;
-    await engine.stop(task, reason, detail);
-    return { text: `Route on ${task} stopped: ${reason}.`, data: { command: 'route stop', task, reason, ...(detail === undefined ? {} : { detail }) } };
+    const lost = await engine.stop(task, reason, detail);
+    return { text: `Route on ${task} stopped: ${reason}.${lost === null ? '' : ` ${lost}`}`, data: { command: 'route stop', task, reason, ...(detail === undefined ? {} : { detail }) } };
   },
 };

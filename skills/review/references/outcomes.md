@@ -27,11 +27,14 @@ default branch name. AskUserQuestion which ref, then pass `--base <ref>`.
 configure the check's policy, or run it inside `/ambicode:task`. Inside a task route
 a `propose` check asks the user instead; only the user's own answer approves it.
 
-**`ambiguous-project`.** `search` or `check` takes one project and the files fall in
-several. The error names the configured projects: rerun the same command with `--project <id>` for
-the project that holds the files. No question to the user.
+**`ambiguous-project`.** `search` takes one project and the files fall in several: rerun the same
+command with `--project <id>` for the project that holds the files. `check --file` runs once per project
+when its files span projects, so it raises this only for a file inside no configured project root: no
+project holds it, the check cannot run on it, so list it under Gaps. No question to the user.
 
-**`check-limit`.** A sixth `check` of one phase in the current step. Release: state
+**`check-limit`.** The step already ran its limit of `check` runs of that phase, counted over every
+check key: 5, or in the task route's `change` step with no iteration named, 2 per covered iteration.
+The refused check is recorded in the report under its own key. Release: state
 the gap in the report; `route next --task <slug>`.
 
 **`baseline-unresolvable` / `no-merge-base`.** The `--base` ref names no commit,
@@ -114,6 +117,12 @@ payload yet; fetch it with the call the message names, then `route next`.
 `not-accepted` (the latest answer is not an Accept from the user). Ask the user
 `plan-accept` again; do not rewrite or re-check the plan.
 
+**`plan-unreadable`.** A task's `plan.md` or the `--plan` file exists but cannot be read; the
+message names the file and the cause (a directory, no permission). The step failed and the
+route is still open at it: the error lists `Retry: route next` and `Give up: route stop`. Report
+the message verbatim and let the user choose; retry only after the file is readable again. A file
+that is missing is no plan and does not raise this.
+
 **`rules-no-sources`.** `/ambicode:rules` ended because the user chose no rule source (*none — stop*).
 Nothing was drafted; start again and name a source.
 
@@ -141,8 +150,12 @@ first stack lines. Nothing was reviewed. Report it verbatim and stop.
 **`review-missing`.** The task has no review on record, so there is nothing to brief. Nothing was
 reviewed. Report it verbatim and stop.
 
-**`review-unreadable`.** The review's `result.json` is missing or not a review
-result. Run `route next --task <slug>` again; do not hand-edit the file.
+**`review-unreadable`.** The review's `result.json` parses but is not a review result (wrong shape).
+On the review route this is the error: do not hand-edit the file; run `route next --task <slug>`
+again. A `result.json` that is missing or malformed fails there without this code. On the task
+route a result file that is missing, malformed or of the wrong shape raises no error: the review is recorded as failed with the cause, the
+route ends blocked ("the independent review failed") and the report lists the gap, so `route next`
+then answers `route-not-open`; start the task again to redo the iteration.
 
 **`script-failed` / `script-output-invalid` / `script-name-invalid`.** A route step
 `script(<name>)` runs `skills/<skill>/scripts/<name>.mjs`. `script-failed`: it exited

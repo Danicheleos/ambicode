@@ -1,17 +1,20 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import path from 'node:path';
 import { loadConfig } from '#modules/config/load';
+import { openWorkspace, toRepositoryRelative } from '#modules/config/workspace';
 import { latestCaptures } from '#modules/requirements/capture/capture';
 import { hasRequirement, requirementsServer } from '#modules/requirements/capture/has-requirement';
 import { withLedgerLock } from '#platform/ledger/ledger-lock';
 import { saveNote } from '#modules/evidence/notes';
 import { TASK_PATH, iterationOf } from '#modules/evidence/task/slug';
-import { resolveTaskDir, taskDirFor, taskNameFor } from '#modules/evidence/task/task-dir';
+import { resolveRepository, resolveTaskDir, taskDirFor, taskNameFor } from '#modules/evidence/task/task-dir';
 import { dirKindFor } from '#types/defaults';
 import { openRepository } from '#platform/git/open';
 import { mrUrlIn, parseMrUrl } from '#platform/gitlab/glab';
 import { standaloneReviewName } from '#modules/review/bundle/review-name';
 import { AmbicodeError, isAmbicodeError } from '#util/errors';
-import { markHeadless, markStepDelivered, sessionRoutes } from '../session/active-route.ts';
+import { redRuns } from '#modules/checks/run/check-command';
+import { markHeadless, markStepDelivered, markTests, sessionRoutes, TESTS_READ_BYTES } from '../session/active-route.ts';
 import { matchOption } from '../gates/gates.ts';
 import { exitRoute, recordFlagAnswer, recordHookAnswer, unknownGate } from '../gates/answers.ts';
 import { commandContext, entriesOf, readEntries, routeNotOpen } from './context.ts';
@@ -20,7 +23,7 @@ import { buildChain, exitOf, foldRoute, liveHeads, producesOf, windowOf } from '
 import { taskForEmptyStart } from './empty-start.ts';
 import { stopHook } from './stop.ts';
 import { subagentStopHook } from './subagent-stop.ts';
-import { EXPLICIT, createExecutor, isClosing } from './execute.ts';
+import { EXPLICIT, addNotes, createExecutor, isClosing } from './execute.ts';
 import { append, chainOf, closeRoute } from './run-context.ts';
 import type { Runtime } from '#types/composition';
 import type { LedgerEntry, LockedLedger, TaskDir } from '#types/modules/evidence';
@@ -89,12 +92,36 @@ export function createEngine(deps: EngineDeps): Engine {
   async function settle(run: Run, part: Part): Promise<void> {
     const live = part.position !== 'complete' && run.exited === null && exitOf(chainOf(run)) === null;
     await markHeadless(run.runtime.fs, { session: run.session, scratchpad: run.scratchpadDir, on: live && run.head['mode'] === 'headless' });
+    const marker = await markTests(run.runtime.fs, { session: run.session, scratchpad: run.scratchpadDir, files: live ? redRuns(chainOf(run).entries).flatMap((entry) => (entry['files'] as string[]).map((file) => path.join(run.dir.repositoryRoot, file))) : [] });
+    // The guard ignores a marker past its read size and denies nothing; the report says so, once per route (the lock is released by now, so this takes its own).
+    if (marker > TESTS_READ_BYTES && !chainOf(run).entries.some((entry) => entry.kind === 'limit' && entry['which'] === 'tests-marker')) {
+      await withLedgerLock(run.runtime.fs, run.dir.root, now, (ledger) => ledger.append({ kind: 'limit', route: run.head.id, which: 'tests-marker', count: marker, cap: TESTS_READ_BYTES }));
+    }
     if (live) await markStepDelivered(run.runtime.fs, { session: run.session, scratchpad: run.scratchpadDir, routeId: run.head.id, position: part.position });
   }
 
+  /** Markers are per session, not per route (parallel subagents share the id). With another route of the session live, the headless marker follows whether any remaining one is headless and the tests marker stays for that route's next settle to rewrite; with none, both are removed. */
+  async function releaseMarkers(repositoryRoot: string, head: LedgerEntry, given: string | undefined): Promise<void> {
+    const session = String(head['session']);
+    const live = (await sessionRoutes(runtime.fs, repositoryRoot, session)).filter((route) => route.live);
+    const { scratchpadDir: scratchpad } = scratchOf(head, given);
+    await markHeadless(runtime.fs, { session, scratchpad, on: live.some((route) => route.headless) });
+    if (live.length === 0) await markTests(runtime.fs, { session, scratchpad, files: [] });
+  }
+
   /** One live route per task: whatever stands is ended before another begins, whichever session started it. */
-  async function interrupt(dir: TaskDir, ledger: LockedLedger, entries: readonly LedgerEntry[]): Promise<void> {
-    for (const head of liveHeads(entries)) await closeRoute(runtime, routes, dir, ledger, { route: head.id, reason: 'interrupted', detail: 'a new route started' });
+  async function interrupt(dir: TaskDir, ledger: LockedLedger, entries: readonly LedgerEntry[], otherTask: boolean, startingSession: string): Promise<string[]> {
+    const closed: string[] = [];
+    for (const head of liveHeads(entries)) {
+      const skill = String(head['skill']);
+      const def = routes.route(skill);
+      const step = def === null ? null : foldRoute(def, buildChain(entries, head)).position?.id ?? null;
+      const { unanswered, unreadable } = await closeRoute(runtime, routes, dir, ledger, { route: head.id, reason: 'interrupted', detail: 'a new route started' });
+      // The starting session's markers are settle's, which sets them for the new route (before or after this close).
+      if (head['session'] !== startingSession) await releaseMarkers(dir.repositoryRoot, head, undefined);
+      closed.push(`Closed by this start: ${skill} route of task ${dir.slug}${step === null ? '' : ` at step ${step}`}${unanswered.length === 0 ? '' : `, gate ${unanswered.join(', ')} unanswered`}${unreadable === null ? '' : `; no report or summary was written: the ledger could not be read (${unreadable})`}${otherTask ? `. Continue it with /ambicode:${skill} --task ${dir.slug}` : ''}`);
+    }
+    return closed;
   }
 
   // ---------------------------------------------------------------- start
@@ -126,15 +153,21 @@ export function createEngine(deps: EngineDeps): Engine {
     }
     const answers = input.answers ?? [];
     validateAnswers(def, answers);
-    const rt: Runtime = input.cwd === runtime.cwd ? runtime : { ...runtime, cwd: input.cwd };
+    // A start from the directory above the configured repository runs in that repository (every handler opens it from the cwd); a relative path is read from the directory it was typed in.
+    const typedIn: Runtime = input.cwd === runtime.cwd ? runtime : { ...runtime, cwd: input.cwd };
+    const session = await resolveRepository(typedIn);
+    const rt: Runtime = session.where === '.' ? typedIn : { ...typedIn, cwd: session.repositoryRoot };
     const trusted = input.channel !== 'cli';
     const headless = input.headless === true;
 
     // A merge-request URL as the text is the target, not a requirement to fetch.
     const textMr = def.skill === 'review' && input.target === undefined ? mrUrlIn(input.text) : null;
     const target = textMr === null ? input.target : { branch: false, base: null, mr: textMr };
-    const request = input.requirements[0] ?? (input.text.trim() === '' ? input.plan ?? '' : input.text);
-    let slug = input.task ?? (input.plan === undefined ? undefined : TASK_PATH.exec(input.plan)?.[1]) ?? (def.skill === 'review' ? await reviewRunName(rt, target, now()) : await taskNameFor(rt, 'task', request));
+    // The plan is recorded as the repository path the plan note carries: a typed ./path or absolute path would never match it.
+    // `invokedFrom` is the shell's directory when the CLI moved the cwd into the task's repository (as check-command.ts reads a typed --file).
+    const plan = input.plan === undefined ? undefined : await toRepositoryRelative({ ...(await openWorkspace(rt)), runtime: { ...typedIn, cwd: typedIn.invokedFrom ?? typedIn.cwd } }, input.plan);
+    const request = input.requirements[0] ?? (input.text.trim() === '' ? plan ?? '' : input.text);
+    let slug = input.task ?? (plan === undefined ? undefined : TASK_PATH.exec(plan)?.[1]) ?? (def.skill === 'review' ? await reviewRunName(rt, target, now()) : await taskNameFor(rt, 'task', request));
     let text = textMr === null ? input.text : '';
     if (slug === null && def.needsRequest === true) {
       slug = await taskForEmptyStart(rt, routes, input.skill, input.session);
@@ -148,7 +181,7 @@ export function createEngine(deps: EngineDeps): Engine {
       iteration: iterationOf(text, slug),
       requirements: input.requirements,
       project: input.project ?? null,
-      plan: input.plan ?? null,
+      plan: plan ?? null,
       answers,
       headless,
       ...(input.noReview === true ? { noReview: true } : {}),
@@ -157,9 +190,11 @@ export function createEngine(deps: EngineDeps): Engine {
     });
     const delivery: DeliveryChannel = input.channel === 'hook' ? 'hook' : 'cli';
 
+    // Only a route the user typed replaces the session's others. A CLI start is what each parallel subagent of one session does,
+    // and ending its siblings (or waiting on a lock they hold through a slow step) made 4 of 5 parallel reviews fail ledger-busy.
     const result = await withLedgerLock(rt.fs, dir.root, now, async (ledger): Promise<{ message: StepMessage; run: Run; part: Part }> => {
       const entries = entriesOf(slug, await ledger.read());
-      await interrupt(dir, ledger, entries);
+      const closed = await interrupt(dir, ledger, entries, false, input.session);
 
       const head = await ledger.append({
         kind: 'route',
@@ -176,6 +211,14 @@ export function createEngine(deps: EngineDeps): Engine {
       entries.push(head);
       const active = newRun({ runtime: rt, def, task: slug, dir, ledger, entries, head, session: input.session, cause: 'start', channel: delivery, ...(input.scratchpadDir === undefined ? {} : { scratchpadDir: input.scratchpadDir }) });
       active.written.push(head.id);
+      active.notes.push(...closed);
+      // A typed plan that is missing or empty was dropped with no word (planPath null); the user typed a path and must hear it names no plan.
+      if (plan !== undefined) {
+        // As readPlan (skills/brief.ts): a path that is not there names nothing, any other read error is stated as itself.
+        const read = await rt.fs.readText(path.resolve(dir.repositoryRoot, plan)).catch((cause: NodeJS.ErrnoException) => (cause.code === 'ENOENT' || cause.code === 'ENOTDIR' ? '' : cause));
+        if (typeof read !== 'string') active.notes.push(`--plan ${input.plan} cannot be read: ${read.code ?? read.message}.`);
+        else if (read.trim() === '') active.notes.push(`--plan ${input.plan} names no plan: ${plan} is missing or empty in ${dir.repositoryRoot}.`);
+      }
       if (headless) active.notes.push(trusted ? 'Mode: headless (set by the user).' : 'Mode: headless (set by the model); the report lists it under Not verified.');
       for (const answer of answers) {
         const gate = def.steps.find((step) => step.gate?.id === answer.gate)?.gate ?? routes.gate(answer.gate)!;
@@ -189,21 +232,22 @@ export function createEngine(deps: EngineDeps): Engine {
       return { message: messageOf(active, part), run: active, part };
     }, { creates: true });
     await settle(result.run, result.part);
-    // Only a route the user typed replaces the session's others. A CLI start is what each parallel subagent of one session does,
-    // and ending its siblings (or waiting on a lock they hold through a slow step) made 4 of 5 parallel reviews fail ledger-busy.
-    {
-      for (const other of (await sessionRoutes(rt.fs, dir.repositoryRoot, input.session)).filter((route) => route.live && route.task !== slug && delivery === 'hook')) {
+    // Each other ledger is locked and released on its own, after this task's lock is gone: nesting the two would deadlock two starts that cross,
+    // and a start that failed above must leave the session's other routes as they were.
+    const closedOthers: string[] = [];
+    if (delivery === 'hook') {
+      for (const other of (await sessionRoutes(rt.fs, dir.repositoryRoot, input.session)).filter((route) => route.live && route.task !== slug)) {
         const otherDir = taskDirFor(dir.repositoryRoot, other.task, '.', dirKindFor(other.skill));
         await withLedgerLock(rt.fs, otherDir.root, now, async (ledger) => {
           const read = await ledger.read();
-          if (read.state === 'ok') await interrupt(otherDir, ledger, read.entries);
+          if (read.state === 'ok') closedOthers.push(...await interrupt(otherDir, ledger, read.entries, true, input.session));
         }).catch((error: unknown) => {
-          // A route whose ledger is locked is being driven right now: it is not abandoned.
-          if (!(error instanceof AmbicodeError && error.code === 'ledger-busy')) throw error;
+          // A route whose ledger is locked is being driven right now: it is not abandoned. Any other failure comes after the new route is written, so it is a note, not a throw.
+          if (!(error instanceof AmbicodeError && error.code === 'ledger-busy')) closedOthers.push(`Could not finish closing the ${other.skill} route of task ${other.task}: ${error instanceof Error ? error.message : String(error)}`);
         });
       }
     }
-    return result.message;
+    return closedOthers.length === 0 ? result.message : addNotes(rt.fs, result.message, dir, closedOthers);
   }
 
   // ---------------------------------------------------------------- advance
@@ -248,15 +292,16 @@ export function createEngine(deps: EngineDeps): Engine {
     });
   }
 
-  async function stop(task: string, reason: Exit, detail: string | undefined, scratchpadDir?: string): Promise<void> {
+  async function stop(task: string, reason: Exit, detail: string | undefined, scratchpadDir?: string): Promise<string | null> {
     const dir = await resolveTaskDir(runtime, task);
-    const head = await withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
+    const { head, unreadable } = await withLedgerLock(runtime.fs, dir.root, now, async (ledger) => {
       const route = liveHeads(entriesOf(task, await ledger.read())).at(-1);
       if (route === undefined) throw routeNotOpen(task);
-      await closeRoute(runtime, routes, dir, ledger, { route: route.id, reason, ...(detail === undefined ? {} : { detail }) });
-      return route;
+      const closed = await closeRoute(runtime, routes, dir, ledger, { route: route.id, reason, ...(detail === undefined ? {} : { detail }) });
+      return { head: route, unreadable: closed.unreadable };
     });
-    await markHeadless(runtime.fs, { session: String(head['session']), scratchpad: scratchpadDir, on: false });
+    await releaseMarkers(dir.repositoryRoot, head, scratchpadDir);
+    return unreadable === null ? null : `No report or summary was written: the ledger could not be read (${unreadable}).`;
   }
 
   async function closeFinal(task: string, routeId: string, scratchpadDir?: string): Promise<boolean> {
@@ -280,6 +325,7 @@ export function createEngine(deps: EngineDeps): Engine {
         await exitRoute(run, 'inconclusive', `the headless session stopped at step ${step?.id ?? 'none'}`);
       }
       await markHeadless(runtime.fs, { session, scratchpad: run.scratchpadDir, on: false });
+      await markTests(runtime.fs, { session, scratchpad: run.scratchpadDir, files: [] });
       return true;
     });
   }
@@ -297,7 +343,7 @@ export function createEngine(deps: EngineDeps): Engine {
     advance: (input) => inside.run(true, () => advance(input)),
     deliver: (task, scratchpadDir) => inside.run(true, () => deliver(task, scratchpadDir)),
     stopHook: (input, found) => inside.run(true, () => stopHook(stopPorts, input, found)),
-    subagentStopHook: (input, found) => inside.run(true, () => subagentStopHook({ runtime, routes }, input, found)),
+    subagentStopHook: (input, found) => inside.run(true, () => subagentStopHook({ runtime, routes, advance, deliver }, input, found)),
     stop: (task, reason, detail, scratchpadDir) => inside.run(true, () => stop(task, reason, detail, scratchpadDir)),
     command: (spec, request, body) => runCommand({ runtime, routes }, spec, request, body),
   };

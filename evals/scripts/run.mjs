@@ -1,5 +1,5 @@
 // Runs the suite through `claude plugin eval` and leaves the result in evals/cases/results.
-// Usage: run.mjs [--bare] [--case <glob>] [--tag <tag>] [--runs <n>] [--model <m>] [--effort <level>]
+// Usage: run.mjs [--bare] [--case <glob>] [--tag <tag>] [--runs <n>] [--model <m>] [--judge-model <m>] [--effort <level>]
 //                [--max-cost-usd <usd>] [--series <case1,case2,...>] [--dry-run] [--load-check]
 // --series names every case of a series of one-case commands; each command updates results/running.json (see progressOf).
 // --load-check is for a $0 check that a case loads (use it with a fake --model): every file the run would write goes to a scratch folder that is
@@ -18,7 +18,7 @@ import { downstreamMetrics, downstreamTruth, isDownstreamCase } from './downstre
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-export const DEFAULTS = { model: 'claude-sonnet-5-5', effort: 'low', runs: '1', maxCostUsd: '15', concurrency: '4' };
+export const DEFAULTS = { model: 'claude-sonnet-5-5', judgeModel: 'haiku', effort: 'low', runs: '1', maxCostUsd: '15', concurrency: '4' };
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const RESULTS = path.join(REPO, 'evals', 'cases', 'results');
 // Outside the plugin, because the harness walks the whole target directory; .tmp/ is gitignored.
@@ -57,9 +57,9 @@ export function preflight({ evals = EVALS, env = process.env, limit = ENTRY_LIMI
   return { line: `preflight: evals/ ${entries} entries`, lines: benchLines(env) };
 }
 
-const VALUE_FLAGS = ['--regrade', '--case', '--tag', '--runs', '--model', '--effort', '--max-cost-usd', '--series'];
+const VALUE_FLAGS = ['--regrade', '--case', '--tag', '--runs', '--model', '--judge-model', '--effort', '--max-cost-usd', '--series'];
 const SWITCHES = ['--bare', '--dry-run', '--load-check'];
-export const USAGE = `Usage: run.mjs [--bare] [--case <glob>] [--tag <tag>] [--runs <n>] [--model <m>] [--effort <level>] [--max-cost-usd <usd>] [--series <a,b,...>] [--dry-run] [--load-check] [--regrade <stamp>] [--help]`;
+export const USAGE = `Usage: run.mjs [--bare] [--case <glob>] [--tag <tag>] [--runs <n>] [--model <m>] [--judge-model <m>] [--effort <level>] [--max-cost-usd <usd>] [--series <a,b,...>] [--dry-run] [--load-check] [--regrade <stamp>] [--help]`;
 
 /** Before anything runs: `--help` prints the usage; an unknown flag, stray word or value flag without a value is an error. An unknown flag once fell through to a full paid run (`--help`, 52 runs, $6.85, 2026-10-23). */
 export function checkArgs(argv) {
@@ -87,6 +87,7 @@ export function plan(argv, defaults = DEFAULTS, results = RESULTS, scratchRoot =
   // Per process: two load checks at once must not delete each other's scratch folder.
   const scratch = argv.includes('--load-check') ? path.join(scratchRoot, `${arm}-${process.pid}`) : null;
   const model = option(argv, '--model') ?? defaults.model;
+  const judgeModel = option(argv, '--judge-model') ?? defaults.judgeModel;
   const effort = option(argv, '--effort') ?? defaults.effort;
   const result = path.join(scratch ?? results, `${arm}.json`);
   const out = [
@@ -99,6 +100,8 @@ export function plan(argv, defaults = DEFAULTS, results = RESULTS, scratchRoot =
     '--ablation', 'none',
     '--allow-tools', ...GATED,
     '--model', model,
+    // The CLI default is haiku and no run recorded which model judged, so it is pinned here (2026-11-19).
+    '--judge-model', judgeModel,
     '--runs', option(argv, '--runs') ?? defaults.runs,
     '-j', defaults.concurrency,
     '--max-cost-usd', option(argv, '--max-cost-usd') ?? defaults.maxCostUsd,

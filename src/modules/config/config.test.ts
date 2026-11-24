@@ -153,6 +153,15 @@ test('context holds maxTotalTokens alone: it is required and positive, and the n
   }
 });
 
+test('a check key marked tests: true needs a file form; absent means false', () => {
+  const checks = (spec: string): string => `  - { id: app, root: ".", paths: [src/], ${ECO}, checks: { unit: ${spec} } }`;
+  const unit = (spec: string) => parseConfig(withProjects(checks(spec))).projects[0]!.checks['unit'];
+  assert.deepEqual(unit('{ all: "jest", file: "jest {file}", tests: true }'), { all: 'jest', file: 'jest {file}', tests: true });
+  assert.deepEqual(unit('{ all: "jest", file: "jest {file}" }'), { all: 'jest', file: 'jest {file}', tests: false });
+  assert.deepEqual(unit('null'), { all: null, file: null, tests: false });
+  assert.throws(() => parseConfig(withProjects(checks('{ all: "jest", file: null, tests: true }'))), (error: Error & { code?: string; details?: string[] }) => error.code === 'config-invalid' && /tests needs a file form/.test((error.details ?? []).join(' ')));
+});
+
 test('skills.review.pagePort is a TCP port or null, and null when unset', () => {
   const doc = withProjects(ONE);
   assert.equal(parseConfig(doc).skills.review.pagePort, null);

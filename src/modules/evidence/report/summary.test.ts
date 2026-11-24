@@ -60,6 +60,7 @@ function ledger(): LedgerEntry[] {
 
     ...taskRoute('T3', 3),
     check('T3', { files: ['src/orders/refund.ts'] }),
+    entry('worker', { route: 'T3', worker: 'test-removal', outcome: 'ran', ms: 0, artifact: null, summary: { touched: ['src/orders/refund.ts'], filesChanged: 1 } }),
     entry('limit', { route: 'T3', which: 'check', count: 5, step: 'change' }),
     review('T3', 'rev-4', 0),
     result('T3', '.ambicode/tasks/ord-17/result_3.md'),
@@ -95,7 +96,7 @@ describe('summary.md reads like a result, not an audit trail', () => {
     assert.equal(verified.match(/Checks kept failing during the change: stopped after 5 attempts/g)?.length, 1);
     assert.equal(verified.match(/plan-check: plan.md does not exist/g)?.length, 1);
     assert.doesNotMatch(verified, /app\/unit/, 'the red run of iteration 2 was passed by its next run');
-    assert.doesNotMatch(verified, /unconfigured|not formatted/);
+    assert.doesNotMatch(verified, /unconfigured|not formatted|format run of/);
     assert.equal(text.match(/no formatter configured/gi)?.length, 1);
   });
 
@@ -107,6 +108,29 @@ describe('summary.md reads like a result, not an audit trail', () => {
     const only = await renderSummary('ord-17', blocked.slice(0, 7), read);
     assert.match(only, /^- Iteration 2 of 3: blocked \(user stopped\)$/m);
     assert.match(only, /app\/unit: last run: exit 2; /);
+  });
+
+  it('gaps follow the scope the caller passes: a superseded preset answer on an earlier plan route is not listed', async () => {
+    const preset = entry('acceptance', { route: 'P', gate: 'plan-accept', instance: null, answer: 'Accept', via: 'prompt', preanswer: 'pre-1' });
+    const all = [...ledger(), preset];
+    assert.match(await renderSummary('ord-17', all, read), /plan-accept: answered "Accept" by a preset answer/);
+    const text = await renderSummary('ord-17', all, read, (item) => item !== preset);
+    assert.doesNotMatch(text, /preset answer/);
+  });
+
+  it('B17 an iteration whose key failed on four files and passed on two says so, not "passed"; a superseded limit leaves it passed', async () => {
+    const four = ['a.ts', 'b.ts', 'c.ts', 'd.ts'];
+    const limit = entry('limit', { route: 'A', which: 'green-unproven', count: 1, step: 'change', cause: 'nonzero-exit', key: 'app/unit', files: four });
+    const run = [...taskRoute('A', 2), check('A', { exit: 1, files: four }), limit, check('A', { files: ['a.ts', 'b.ts'] }), exit('A', 'done', { complete: true })];
+    assert.match(await renderSummary('ord-17', run, read), /^ {2}Checks: app\/unit: passed on a\.ts, b\.ts, not on c\.ts, d\.ts$/m);
+    assert.match(await renderSummary('ord-17', run, read, (item) => item !== limit), /^ {2}Checks: app\/unit: passed$/m);
+  });
+
+  it('Files lists the verdict\'s touched paths, not the files a check ran', async () => {
+    const verdict = (touched: string[]): LedgerEntry => entry('worker', { route: 'A', worker: 'test-removal', outcome: 'ran', ms: 0, artifact: null, summary: { touched, filesChanged: touched.length } });
+    const run = (touched: string[]): LedgerEntry[] => [...taskRoute('A', 2), check('A', { files: ['x.spec.ts'] }), verdict(touched), exit('A', 'done', { complete: true })];
+    assert.doesNotMatch(await renderSummary('ord-17', run([]), read), /Files:/);
+    assert.match(await renderSummary('ord-17', run(['src/a.ts']), read), /^  Files: src\/a\.ts$/m);
   });
 
   it('a launch that did nothing still shows when it is the only one of its iteration, with its gaps', async () => {
@@ -127,6 +151,12 @@ describe('summary.md reads like a result, not an audit trail', () => {
     const text = await renderSummary('ord-17', out, read);
     assert.doesNotMatch(text, /Iteration \d of/);
     assert.match(text, /^- task · .* · iterations-complete$/m);
+  });
+
+  it('an interrupted exit names the gates it left unanswered', async () => {
+    const out = [...taskRoute('A', 1), exit('A', 'interrupted', { detail: 'a new route started', unanswered: ['plan-unaccepted', 'checks-offer'] })];
+    const text = await renderSummary('ord-17', out, read);
+    assert.match(text, /^- Iteration 1 of 3: interrupted \(a new route started\), unanswered: plan-unaccepted, checks-offer$/m);
   });
 
   it('a task with no checks configured adds no Not verified line', async () => {

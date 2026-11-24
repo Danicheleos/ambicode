@@ -2,12 +2,14 @@ import { parseArgs } from '#util/args';
 import { startTarget } from '#composition/start';
 import type { SessionRepository } from '#types/composition';
 import type { HookInput, RouteHookDeps } from '#types/hook';
-import { liveRouteOf, markStepDelivered } from '#harness/session/active-route';
+import { liveRouteOf, markStepDelivered, namesTask, sessionRouteOf } from '#harness/session/active-route';
+import { claimAdvance, releaseAdvance } from '#platform/claude/hook-state';
 import { answersOf } from '#harness/definition/flags';
 import { isAmbicodeError } from '#util/errors';
 import { dirKindFor } from '#types/defaults';
 import { readLedger } from '#platform/ledger/ledger';
 import { taskDirFor } from '#modules/evidence/task/task-dir';
+import { shown } from '#modules/evidence/notes';
 import { ROUTE_START_OPTIONS } from '#types/cli';
 import type { Runtime } from '#types/composition';
 
@@ -61,7 +63,8 @@ export async function launchRoute(runtime: Runtime, input: HookInput, deps: Rout
       ...(plan === null ? {} : { plan }),
       headless: parsed.flag('headless'),
       answers: answersOf(parsed),
-      cwd: found.repositoryRoot,
+      // A session above the repository passes its directory, where a relative --plan was typed; inside the repository the root stays, as plan paths are printed repository-relative.
+      cwd: found.where === '.' ? found.repositoryRoot : input.cwd ?? found.repositoryRoot,
       session: input.session_id,
       channel: 'hook',
       ...(input.scratchpad_dir === undefined ? {} : { scratchpadDir: input.scratchpad_dir }),
@@ -85,22 +88,40 @@ export async function reinjectRoute(runtime: Runtime, input: HookInput, deps: Ro
 }
 
 /**
- * The implementer's last call is `route next`, so main gets the step it reached from here, not from a turn of its own (every main
- * turn re-reads a context of ~300k). Once the report is saved at the closing step, the pointer wins, also after the write fallback
- * (main launched the implementer on work-write.md): main answers with it and does not run `route next`.
+ * The route advances when the implementer returns (here, and in SubagentStop), so main gets the step it reached from here, not from a turn of its own (every main
+ * turn re-reads a context of ~300k). When that call ended the route (the launch prompt names its task), the report the route's finish
+ * saved is all that is left: main answers with its pointer and runs nothing.
  */
 export async function implementerReturned(runtime: Runtime, input: HookInput, deps: RouteHookDeps, found: SessionRepository): Promise<string | null> {
   if (input.agent_id !== undefined || typeof found === 'string') return null;
-  const active = await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id);
+  const active = await sessionRouteOf(runtime.fs, found.repositoryRoot, input.session_id);
   if (active === null) return null;
-  const message = await deps.engine.deliver(active.task, input.scratchpad_dir);
+  if (!active.live) {
+    if (!namesTask(String(input.tool_input?.['prompt'] ?? ''), active.task)) return null;
+    const dir = taskDirFor(found.repositoryRoot, active.task, found.where, dirKindFor(active.skill));
+    const entries = await readLedger(runtime.fs, dir.root).catch(() => []);
+    const report = entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'report' && entry['route'] === active.routeId);
+    const at = report === undefined ? '' : shown(dir, String(report['path']));
+    return report === undefined ? null : `The route ended and its report is saved at ${at}. Your whole reply is this one line, nothing before or after it, and no command or file read: Task report: ${at}`;
+  }
+  let message = await deps.engine.deliver(active.task, input.scratchpad_dir);
   if (message === null) return null;
-  const def = deps.routes.route(active.skill);
-  const entries = await readLedger(runtime.fs, taskDirFor(found.repositoryRoot, active.task, '.', dirKindFor(active.skill)).root).catch(() => []);
-  const report = entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'report' && entry['route'] === active.routeId);
-  if (report !== undefined && def?.steps.at(-1)?.id === message.position) return `The implementer wrote the report to ${String(report['path'])}. Your whole reply is this one line, nothing before or after it, and no command or file read: Task report: ${String(report['path'])}`;
-  // An implementer with no runnable check has no green check to end on and returned without `route next`: the step it was launched on is the step still open, and redelivering that step made main relaunch the same brief (a measured run: a second implementer, $.19).
-  if (String(input.tool_input?.['prompt'] ?? '').includes(`work-${message.position}.md`)) return `The implementer returned without running \`route next\`, so the route is still at step ${message.position}. Do not launch it again. Run \`node "${runtime.pluginRoot}/scripts/ambicode.mjs" route next --task ${active.task}\` yourself; the next step prints from it.`;
+  // The implementer runs no `route next`: the step it was launched on is the step still open, and redelivering it made main relaunch the same brief (a measured run: a second implementer, $.19). Its return is the advance.
+  if (String(input.tool_input?.['prompt'] ?? '').includes(`work-${message.position}.md`)) {
+    const open = deps.routes.route(active.skill)?.steps.find((step) => step.id === message?.position);
+    // A step with produces left unmet (the test-writer's check{red}) is the agent's to finish: advancing would burn its repeat limit.
+    if (open === undefined || open.produces.length > 0) return `The subagent returned without finishing step ${message.position}. Do not launch it again. Run \`node "${runtime.pluginRoot}/scripts/ambicode.mjs" route next --task ${active.task}\` yourself; the step prints what is missing.`;
+    const agent = (input.tool_response as { agentId?: unknown } | null | undefined)?.agentId;
+    // One advance per launch: without the agent's id, or when SubagentStop took it first, this only delivers (a later round's step is then the open one).
+    if (typeof agent === 'string' && (await claimAdvance(runtime.fs, input.session_id, agent))) {
+      try {
+        message = await deps.engine.advance({ task: active.task, cause: 'route-next', ...(input.scratchpad_dir === undefined ? {} : { scratchpadDir: input.scratchpad_dir }) });
+      } catch (error) {
+        await releaseAdvance(runtime.fs, input.session_id, agent);
+        throw error;
+      }
+    }
+  }
   await markStepDelivered(runtime.fs, { session: input.session_id, scratchpad: input.scratchpad_dir, routeId: active.routeId, position: message.position });
   return message.text;
 }

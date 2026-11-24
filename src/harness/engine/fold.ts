@@ -1,10 +1,12 @@
 import type { Qualified, When } from '../definition/routes.ts';
-import type { RouteDef, StepDef } from '#types/harness';
+import type { RouteDef, RouteRegistry, StepDef } from '#types/harness';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { Chain } from '#types/modules/evidence';
 import { mrRequirements } from '#modules/requirements/capture/has-requirement';
 import { askedKeys } from '#modules/requirements/envelope/envelope';
 import { sourceId } from '#util/issue-key';
+import { criticRevise } from '#modules/evidence/report/report';
+import { proves } from '#modules/checks/run/check-command';
 import { answeredAfter, buildChain, cycleEntries, exitOf, isBoundAnswer, isBoundKind, latestBound, liveHeads, text } from '#modules/evidence/ledger-chain';
 
 export { answeredAfter, buildChain, exitOf, isBoundAnswer, latestBound, liveHeads };
@@ -14,8 +16,6 @@ export function latestRouteOf(all: readonly LedgerEntry[], session: string): Led
   return all.findLast((entry) => entry.kind === 'route' && entry.session === session) ?? null;
 }
 
-export const isGreen = (entry: LedgerEntry): boolean => entry['exit'] === 0;
-
 /** `kind{value}` matches on the field that kind carries its qualifier in (01-contracts §1). */
 export function matches(entry: LedgerEntry, qualified: Qualified): boolean {
   if (entry.kind !== qualified.kind) return false;
@@ -23,8 +23,8 @@ export function matches(entry: LedgerEntry, qualified: Qualified): boolean {
   switch (qualified.kind) {
     case 'note': return entry['note'] === qualified.value;
     case 'policy': return entry['stage'] === qualified.value;
-    // A green needs exit 0: an unproven run keeps the step open until the check limit releases it.
-    case 'check': return entry['phase'] === qualified.value && entry['exit'] === 0;
+    // A run the phase does not prove (green with a failure, red that passed) keeps the step open until the check limit releases it.
+    case 'check': return entry['phase'] === qualified.value && proves(String(entry['phase']), Number(entry['exit']));
     case 'review': return entry['stage'] === qualified.value;
     default: return true;
   }
@@ -64,17 +64,23 @@ function evaluate(when: When, all: readonly LedgerEntry[], context: FoldContext,
       const map = all.findLast((entry) => entry.kind === 'map');
       return map !== undefined && map['candidates'] === 0;
     }
-    // Only an interactive session is offered anything: a headless one has no one to answer and no review to run, so neither predicate holds for it.
+    // Only an interactive session is offered anything: a headless one has no one to answer, so the predicate does not hold for it.
     case 'iteration.named': return typeof context.args.iteration === 'number' && context.args.headless !== true;
-    case 'iteration.unnamed': return typeof context.args.iteration !== 'number' && context.args.headless !== true;
-    // The same two, minus `--no-review`: only the review steps ask this; the end checks keep the plain predicates.
-    case 'review.offered': return typeof context.args.iteration === 'number' && context.args.headless !== true && context.args.noReview !== true;
-    case 'review.unasked': return typeof context.args.iteration !== 'number' && context.args.headless !== true && context.args.noReview !== true;
-    // Only a full key (no file form) is asked about; the scoped ones run unasked, so a project without one has nothing to offer.
-    case 'checks.offer': return typeof context.args.iteration === 'number' && context.args.headless !== true && Number(all.findLast((entry) => entry.kind === 'baseline')?.['full']) > 0;
-    // The end checks run without a question where one route covers every iteration, or a headless run named one (nothing else will).
+    // Every interactive run reviews, named iteration or not, unless `--no-review`; a headless run starts no reviewer. The end checks keep the plain predicates.
+    case 'review.unasked': return context.args.headless !== true && context.args.noReview !== true;
+    // Only a full key (no file form) is asked about, in every run (a headless one takes the skip default at the print); the scoped ones run unasked, so a project without one has nothing to offer.
+    case 'checks.offer': return Number(all.findLast((entry) => entry.kind === 'baseline')?.['full']) > 0;
+    // The tests the plan names are written first only when the task follows a plan (task.start records its `planPath`) and a test key (`tests: true`, counted by the baseline) can run them by file.
+    case 'plan.tests': {
+      const baseline = all.findLast((entry) => entry.kind === 'baseline');
+      const start = all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['status'] === 'completed');
+      return typeof start?.['planPath'] === 'string' && Number(baseline?.['tests']) > 0;
+    }
+    // The end checks of the scoped keys run without a question where one route covers every iteration, or a headless run named one (nothing else will); a full key waits for checks-offer either way.
     case 'checks.auto': return typeof context.args.iteration !== 'number' || context.args.headless === true;
     case 'revised': return opener?.kind === 'revise' && opener['from'] === step.id;
+    // No revise opened the window: the first pass of the chain up to this step (the plan critic runs there only).
+    case 'unrevised': return opener?.kind !== 'revise';
     case 'any': return when.of.some((part) => evaluate(part, all, context, gateWindow, opener, step));
     case 'gate.is': return latestBound(gateWindow(when.gate), when.gate)?.['answer'] === when.option;
     case 'gate.isnt': {
@@ -166,7 +172,7 @@ export function unconsumedPreanswer(entries: readonly LedgerEntry[], gate: strin
  * Whether an entry still stands (D10): it is in the chain and no later `revise` targets a step at or before the
  * step it is attributed to, the step of the latest `step` entry before it.
  */
-export function currentIn(def: RouteDef, chain: Chain): (entry: LedgerEntry) => boolean {
+function currentIn(def: RouteDef, chain: Chain): (entry: LedgerEntry) => boolean {
   const where = new Map<string, { position: number; step: number }>();
   const revises: { position: number; step: number }[] = [];
   let attributed = 0;
@@ -181,6 +187,38 @@ export function currentIn(def: RouteDef, chain: Chain): (entry: LedgerEntry) => 
   };
 }
 
+/** `currentIn` for every route of the ledger, each judged against its own chain; an entry of a route with no definition stands. */
+export function currentOf(routes: Pick<RouteRegistry, 'route'>, all: readonly LedgerEntry[]): (entry: LedgerEntry) => boolean {
+  const of = new Map<string, (entry: LedgerEntry) => boolean>();
+  for (const head of all.filter((entry) => entry.kind === 'route')) {
+    const def = routes.route(String(head['skill']));
+    if (def !== null) of.set(head.id, currentIn(def, buildChain(all, head)));
+  }
+  return (entry) => of.get(entry.kind === 'route' ? entry.id : String(entry['route']))?.(entry) ?? true;
+}
+
+/**
+ * The arguments of `gapsOf` and `factsOf` for a route's report: its chain and, for a task, the newest plan-critic worker
+ * entry (with the plan route's first revise to draft after it, if any) and the latest bound plan-accept answer of the plan route that wrote the plan it used (another chain). That is the
+ * route of the latest `plan` note before the task, as `briefOf` picks the plan, or of the note for the `--plan` file;
+ * with no note, the latest plan route (a draft run), and none when `--plan` names a file no plan route noted.
+ * `currentIn` knows only this chain, so those entries are let through by identity.
+ */
+export function reportOf(all: readonly LedgerEntry[], chain: Chain, def: RouteDef): [LedgerEntry[], (entry: LedgerEntry) => boolean] {
+  const own = currentIn(def, chain);
+  const before = all.slice(0, Math.max(0, all.findIndex((entry) => entry.id === chain.head.id)));
+  const named = (chain.head['args'] as { plan?: unknown } | undefined)?.plan;
+  const note = before.findLast((entry) => entry.kind === 'note' && entry['note'] === 'plan' && (typeof named !== 'string' || entry['path'] === named));
+  const plan = chain.head['skill'] !== 'task' ? undefined : (note?.['route'] ?? (typeof named === 'string' ? undefined : before.findLast((entry) => entry.kind === 'route' && entry['skill'] === 'plan')?.id));
+  const of = plan === undefined ? [] : all.filter((entry) => entry['route'] === plan);
+  const accepted = latestBound(of, 'plan-accept');
+  const worker = of.findLast((entry) => entry.kind === 'worker' && entry['worker'] === 'plan-critic');
+  // The plan route's first revise to draft after the critic rides along: it is how the report knows the revision was not re-checked.
+  const revised = criticRevise(of, worker);
+  const stage = [...(worker === undefined ? [] : [worker]), ...(revised === undefined ? [] : [revised]), ...(accepted === null ? [] : [accepted])];
+  return [[...stage, ...chain.entries], (entry) => stage.includes(entry) || own(entry)];
+}
+
 /** The gate's latest print, or the answered instance, that no human answer has bound yet. */
 function openPrint(entries: readonly LedgerEntry[], gate: string, instance: string | undefined): boolean {
   const print = entries.findLast((entry) => entry.kind === 'gate' && entry['gate'] === gate && (instance === undefined || entry.id === instance));
@@ -193,6 +231,6 @@ export function delegatedStepOf(def: RouteDef, chain: Chain): StepDef | null {
   const at = chain.entries.findLastIndex((entry) => entry.kind === 'step');
   const step = def.steps.find((candidate) => candidate.id === chain.entries[at]?.['step'] && candidate.work !== null) ?? null;
   if (step === null || foldRoute(def, chain).position === step) return step;
-  // A recorded green puts the fold past the step before the hook advances it, so the fold cannot say; a gate the route printed and nobody answered can.
+  // A recorded check can put the fold past the step before the hook advances it (the test-writer's red), so the fold cannot say; a gate the route printed and nobody answered can.
   return chain.entries.slice(at).some((entry) => entry.kind === 'gate' && openPrint(chain.entries, String(entry['gate']), entry.id)) ? null : step;
 }

@@ -57,7 +57,7 @@ export const NOTE_KINDS = {
   result: { stem: 'result', stamped: true },
   /** One implementer round's `Changed:`/`Gaps:` message, saved by the SubagentStop hook. */
   changed: { stem: 'changed', stamped: true },
-  /** The task report the implementer saved with `note save` at the closing step: one file per task, the latest route's. */
+  /** The task report the route's finish builds from the ledger: one file per task, the latest route's. */
   report: { stem: 'report', stamped: false },
 } as const;
 
@@ -66,7 +66,11 @@ export type NoteKind = keyof typeof NOTE_KINDS;
 /** A `plan` note is recorded only when the plan route accepts the plan file. */
 export type SaveKind = Exclude<NoteKind, 'plan'>;
 
+/** Every kind `saveNote` writes; `changed` (SubagentStop) and `report` (the route's finish) only code writes. */
 export const SAVE_KINDS: readonly SaveKind[] = ['investigation', 'notes', 'result', 'changed', 'report'];
+
+/** The kinds a model may save with `note save`: a model-saved `report` would stand in for the code-built one. */
+export const CLI_SAVE_KINDS: readonly SaveKind[] = ['investigation', 'notes', 'result'];
 
 export const LEDGER_FILE = 'ledger.jsonl';
 

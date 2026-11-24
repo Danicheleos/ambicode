@@ -1,8 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { openWorkspace } from '#modules/config/workspace';
+import { readLedger } from '#platform/ledger/ledger';
+import { nodeFileSystem } from '#platform/ports/filesystem';
 import { routeFixture } from '#testing/fixtures/route-fixture';
+import { HEADLESS_FILE, TESTS_FILE } from '#harness/session/active-route';
+import { HOOK_STATE_DIR_NAME } from '#types/platform/claude';
 import type { Handler, StartInput } from '#types/harness';
 
 const A = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -167,6 +173,81 @@ describe('engine: entry points and the one algorithm', () => {
       await fx.dispose();
     }
   });
+
+  it('W3: a close of another task\'s route that fails (not busy) becomes a note naming the task and the error; the new route stays and the start answers', async () => {
+    const { fx, start } = await inv();
+    try {
+      await start({ task: 'one' });
+      const real = fx.runtime.fs;
+      // The second task's lock and writes are untouched: only removing the first task's steps directory fails, as a read-only directory would.
+      fx.runtime.fs = { ...real, remove: (target) => (target.includes(`${path.sep}one${path.sep}steps`) ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })) : real.remove(target)) };
+      const two = await start({ task: 'two' });
+      assert.equal(two.position, 'read');
+      assert.match(two.text, /task one[^\n]*EACCES: permission denied/);
+      assert.equal((await fx.kinds('two', 'route')).length, 1);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  /** The fixture repository moved to `<outer>/app`: a session that started one directory above it. */
+  async function above() {
+    // Ground opens the workspace from the runtime it is handed, as the task route's ground does (handlers.ts runnableByProject).
+    const ground = investigateHandlers({ candidates: 3 }, newCounts())['t.ground']!;
+    const { fx, start } = await inv({ handlers: { 't.ground': async (input) => { await openWorkspace(input.runtime); return ground(input); } } });
+    const outer = await mkdtemp(path.join(tmpdir(), 'ambicode-above-'));
+    await fx.repo.write('plan.md', '---\nstatus: accepted\n---\n\n# Plan\n\n## Iteration 1\nCount the cart.\n');
+    await rename(fx.repo.root, path.join(outer, 'app'));
+    const heads = async () => (await readLedger(nodeFileSystem, path.join(await realpath(outer), 'app', '.ambicode', 'tasks', 'cart'))).filter((entry) => entry.kind === 'route');
+    return { fx, outer, start: (input: Partial<StartInput>) => start({ cwd: outer, channel: 'cli', ...input }), heads, done: async () => { await fx.dispose(); await rm(outer, { recursive: true, force: true }); } };
+  }
+
+  it('W2: a start from the directory above the configured repository opens that repository and writes its ledger there', async () => {
+    const { start, heads, done } = await above();
+    try {
+      assert.equal((await start({})).position, 'read');
+      assert.equal((await heads()).length, 1);
+    } finally {
+      await done();
+    }
+  });
+
+  it('W2: a relative --plan from the directory above resolves against that directory and is recorded repository-relative; one that names nothing says so', async () => {
+    const { start, heads, done } = await above();
+    try {
+      const first = await start({ plan: 'app/plan.md' });
+      assert.equal(((await heads())[0]!['args'] as { plan: string | null }).plan, 'plan.md');
+      assert.doesNotMatch(first.text, /--plan/);
+      const second = await start({ plan: 'app/missing.md' });
+      assert.match(second.text, /--plan app\/missing\.md names no plan/);
+    } finally {
+      await done();
+    }
+  });
+
+  it('R2: a CLI start whose cwd was moved into the task\'s repository reads a relative --plan from the directory the shell ran in', async () => {
+    const { fx, outer, start, heads, done } = await above();
+    try {
+      fx.runtime.invokedFrom = outer;
+      const moved = await start({ cwd: path.join(await realpath(outer), 'app'), plan: 'app/plan.md' });
+      assert.doesNotMatch(moved.text, /names no plan/);
+      assert.equal(((await heads())[0]!['args'] as { plan: string | null }).plan, 'plan.md');
+    } finally {
+      await done();
+    }
+  });
+
+  it('R3: a --plan that cannot be read says so, not "missing or empty"', async () => {
+    const { outer, start, done } = await above();
+    try {
+      await mkdir(path.join(outer, 'app', 'docs'));
+      const unreadable = await start({ plan: 'app/docs' });
+      assert.match(unreadable.text, /--plan app\/docs cannot be read: EISDIR/);
+      assert.doesNotMatch(unreadable.text, /missing or empty/);
+    } finally {
+      await done();
+    }
+  });
 });
 
 describe('engine: templates, scope revises and re-entry (S9)', () => {
@@ -203,4 +284,108 @@ describe('engine: templates, scope revises and re-entry (S9)', () => {
     }
   });
 
+});
+
+describe('engine: a session\'s guard markers go with the route that set them', () => {
+  const B = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const markers = (scratchpad: string) => ({ headless: path.join(scratchpad, HOOK_STATE_DIR_NAME, HEADLESS_FILE), tests: path.join(scratchpad, HOOK_STATE_DIR_NAME, TESTS_FILE) });
+  const present = (file: string): Promise<boolean> => readFile(file, 'utf8').then(() => true, () => false);
+  /** What the tests step leaves for the guard; the investigate route here has no red check, so the file stands for one. */
+  const markTested = async (scratchpad: string): Promise<void> => writeFile(markers(scratchpad).tests, '/repo/src/a.spec.ts\n');
+
+  it('I3 route stop from the CLI, which has no scratchpad, clears the markers in the scratchpad the hook-started route recorded', async () => {
+    const { fx, start } = await inv();
+    try {
+      const own = markers(fx.scratchpad);
+      await start({ headless: true });
+      await markTested(fx.scratchpad);
+      assert.deepEqual([await present(own.headless), await present(own.tests)], [true, true]);
+      await fx.engine.stop('cart', 'blocked', 'stopped from the CLI');
+      assert.deepEqual([await present(own.headless), await present(own.tests)], [false, false]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('I4 a start that closes another session\'s route clears that session\'s markers, and keeps its own', async () => {
+    const { fx, start } = await inv();
+    const scratchB = await fx.runtime.fs.temporaryDirectory('ambicode-scratch-');
+    try {
+      const a = markers(fx.scratchpad);
+      await start({ headless: true });
+      await markTested(fx.scratchpad);
+      await start({ session: B, scratchpadDir: scratchB, headless: true });
+      assert.deepEqual((await fx.kinds('cart', 'exit')).map((entry) => entry['reason']), ['interrupted']);
+      assert.deepEqual([await present(a.headless), await present(a.tests)], [false, false], 'session A has no live route: nothing of it may stay denied');
+      assert.equal(await present(markers(scratchB).headless), true, 'the starting route\'s own marker survives');
+    } finally {
+      await fx.runtime.fs.remove(scratchB);
+      await fx.dispose();
+    }
+  });
+
+  it('I4 a start that closes the same session\'s earlier route, on its task or on another, keeps the new route\'s headless marker', async () => {
+    const { fx, start } = await inv();
+    try {
+      const own = markers(fx.scratchpad);
+      await start({ headless: true });
+      await start({ headless: true });
+      assert.equal(await present(own.headless), true, 'restart on the same task');
+      await start({ task: 'other', headless: true });
+      assert.deepEqual((await fx.kinds('cart', 'exit')).map((entry) => entry['reason']), ['interrupted', 'interrupted']);
+      assert.equal(await present(own.headless), true, 'the other task\'s start closed the cart route through closedOthers');
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('R1 a start of another session that closes one of a session\'s two live routes leaves that session\'s markers: the other route still stands', async () => {
+    const { fx, start } = await inv();
+    const scratchB = await fx.runtime.fs.temporaryDirectory('ambicode-scratch-');
+    try {
+      const a = markers(fx.scratchpad);
+      // Parallel subagents share the session id and start through the CLI, so neither ends the other.
+      await start({ headless: true });
+      await start({ task: 'other', headless: true, channel: 'cli' });
+      await markTested(fx.scratchpad);
+      await start({ session: B, scratchpadDir: scratchB });
+      assert.deepEqual((await fx.kinds('cart', 'exit')).map((entry) => entry['reason']), ['interrupted']);
+      assert.deepEqual((await fx.kinds('other', 'exit')).map((entry) => entry['reason']), []);
+      assert.deepEqual([await present(a.headless), await present(a.tests)], [true, true]);
+    } finally {
+      await fx.runtime.fs.remove(scratchB);
+      await fx.dispose();
+    }
+  });
+
+  it('M2 stopping a session\'s headless route while it keeps an interactive live one turns the headless marker off, the tests marker stays', async () => {
+    const { fx, start } = await inv();
+    try {
+      const a = markers(fx.scratchpad);
+      await start({ task: 'other', channel: 'cli' });
+      await start({ headless: true, channel: 'cli' });
+      await markTested(fx.scratchpad);
+      assert.equal(await present(a.headless), true);
+      await fx.engine.stop('cart', 'blocked', 'the headless one');
+      assert.deepEqual([await present(a.headless), await present(a.tests)], [false, true]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('R7 route stop of one of a session\'s two live routes leaves its markers; stopping the last one clears them', async () => {
+    const { fx, start } = await inv();
+    try {
+      const a = markers(fx.scratchpad);
+      await start({ headless: true });
+      await start({ task: 'other', headless: true, channel: 'cli' });
+      await markTested(fx.scratchpad);
+      await fx.engine.stop('cart', 'blocked', 'first of two');
+      assert.deepEqual([await present(a.headless), await present(a.tests)], [true, true]);
+      await fx.engine.stop('other', 'blocked', 'the last');
+      assert.deepEqual([await present(a.headless), await present(a.tests)], [false, false]);
+    } finally {
+      await fx.dispose();
+    }
+  });
 });

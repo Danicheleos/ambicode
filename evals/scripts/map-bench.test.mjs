@@ -11,13 +11,12 @@ test('promptOf drops front matter and the contract line', () => {
   assert.equal(promptOf(md), 'Title\n\nBody line');
 });
 
-test('mapOf reads the ranked candidates', () => {
-  const doc = { candidates: [['x/a.ts', 3, []], ['y/b.ts', 2, []]] };
-  const out = mapOf(`head\n## map\nlayers: shortlist\n${JSON.stringify(doc)}\ntail`);
-  assert.deepEqual(out, { files: ['x/a.ts', 'y/b.ts'] });
+test('mapOf reads the ranked paths of the Read list', () => {
+  const list = (...rows) => `Map: legend\nRead (${rows.length} files, one Read call each, in one turn, at the lines listed):\n${rows.join('\n')}\nlimitations: a; b`;
+  assert.deepEqual(mapOf(`head\n## map\n${list('x/a.ts:3-6,10', 'y/b.ts')}\ntail`), { files: ['x/a.ts', 'y/b.ts'] });
   assert.equal(mapOf('no map here'), null);
-  const second = { candidates: [['z/c.ts', 1, []]] };
-  assert.deepEqual(mapOf(`Project a:\n${JSON.stringify(doc)}\nProject b:\n${JSON.stringify(second)}`), { files: ['x/a.ts', 'y/b.ts', 'z/c.ts'] }, 'one JSON line per project');
+  assert.deepEqual(mapOf(`Project a:\n${list('x/a.ts:3', 'y/b.ts')}\nProject b:\n${list('z/c.ts:1')}`), { files: ['x/a.ts', 'y/b.ts', 'z/c.ts'] }, 'one Read list per project');
+  assert.deepEqual(mapOf('Map: legend\nThe map found no files for this request; search the repository yourself with your own tools.'), { files: [] }, 'an empty map is a map with no rows');
 });
 
 test('ledgerMapOf reads the terms and candidate count of the last map entry', () => {

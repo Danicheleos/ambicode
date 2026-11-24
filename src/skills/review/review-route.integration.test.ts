@@ -94,12 +94,15 @@ describe('review route on ts-source-regression (08-I3)', () => {
       const steps = path.join(t.root, '.ambicode', 'reviews', TASK, 'steps');
       const saved = (await readdir(steps)).filter((name) => name.endsWith('-map-review.md'));
       assert.equal(saved.length, 1, 'the review map has its own payload key: the task map is not overwritten');
-      const rows = (JSON.parse((await readFile(path.join(steps, saved[0]!), 'utf8')).split('\n').find((line) => line.startsWith('{"candidates"'))!) as { candidates: [string][] }).candidates.map((row) => row[0]);
+      const lines = (await readFile(path.join(steps, saved[0]!), 'utf8')).split('\n');
+      const at = lines.findIndex((line) => line.startsWith('Read ('));
+      const rows = lines.slice(at + 1, at + 1 + Number(/\((\d+) files/.exec(lines[at]!)![1])).map((line) => line.split(':')[0]);
       assert.deepEqual(rows, ['src/other.js']);
+      assert.doesNotMatch(lines.join('\n'), /\{"candidates"/);
       assert.ok((await t.ledger()).some((entry) => entry.kind === 'map'), 'the review map is recorded in the ledger');
       const brief = (await readFile(path.join(steps, 'work-review-agent.md'), 'utf8')).match(/brief: (.*brief\.md)/)![1]!;
       const row = (await readFile(brief, 'utf8')).split('\n').find((line) => line.startsWith('- src/other.js'));
-      assert.ok(row?.startsWith('- src/other.js (related: next to math.js;') && row.includes('retrieved: path "src", file "math.js"'), row);
+      assert.equal(row, '- src/other.js (related: next to math.js)');
     } finally {
       await t.dispose();
     }

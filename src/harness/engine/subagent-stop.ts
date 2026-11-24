@@ -1,33 +1,69 @@
-import path from 'node:path';
 import { dirKindFor } from '#types/defaults';
 import type { SessionRepository } from '#types/composition';
 import type { HookInput } from '#types/hook';
 import type { Runtime } from '#types/composition';
-import type { RouteRegistry } from '#types/harness';
+import type { AdvanceInput, RouteRegistry, StepMessage } from '#types/harness';
 import { finalReportOf } from '#platform/claude/transcript';
+import { claimAdvance, releaseAdvance } from '#platform/claude/hook-state';
 import { withLedgerLock } from '#platform/ledger/ledger-lock';
 import { saveNote } from '#modules/evidence/notes';
-import { gapsOf, unstated } from '#modules/evidence/report/report';
+import { gapLinesOf } from '#modules/evidence/report/report';
 import { taskDirFor } from '#modules/evidence/task/task-dir';
-import { liveRouteOf } from '../session/active-route.ts';
-import { buildChain, currentIn, foldRoute } from './fold.ts';
-import { isClosing } from './execute.ts';
+import { contentHash } from '#util/hash';
+import { namesTask, sessionRouteOf } from '../session/active-route.ts';
+import { writeSummary, writeTaskReport } from './run-context.ts';
 
-/** The plugin's implementer, however the host qualifies its name. */
-export const isImplementer = (agentType: string | undefined): boolean => agentType !== undefined && /(^|:)implementer$/.test(agentType);
+/** The plugin's implementer or test-writer, however the host qualifies its name: the test-writer ends its step with `route next`, the implementer's return advances the route, and both leave a final message the route saves. */
+export const isTaskWorker = (agentType: string | undefined): boolean => agentType !== undefined && /(^|:)(implementer|test-writer)$/.test(agentType);
 
 /**
- * The implementer's final report, read from its transcript when it stops, so the main session never has to carry or restate it.
- * At the route's closing step the task report is the one the implementer saved with `note save` (its final message is one line),
- * or the message itself when it saved none: kept whole, with any gap line the ledger holds and it left out appended by code. At any other step it is the round's Changed/Gaps list: a note, so the report written later can name every round.
+ * The implementer's final message, read from its transcript when it stops: the round's Changed/Gaps list, saved as a note of the session's
+ * live route, or of the one that ended last when the transcript names its task (the agent's own `route next` ended it), so the report code
+ * builds names every round. An agent that never touched the ended route is skipped. When the route has ended the report is built again with
+ * this round, and the summary rewritten.
  */
-export async function subagentStopHook(ports: { runtime: Runtime; routes: RouteRegistry }, input: HookInput, found: SessionRepository): Promise<void> {
+export async function subagentStopHook(ports: { runtime: Runtime; routes: RouteRegistry; advance: (input: AdvanceInput) => Promise<StepMessage>; deliver: (task: string, scratchpadDir?: string) => Promise<StepMessage | null> }, input: HookInput, found: SessionRepository): Promise<void> {
+  await saveRound(ports, input, found);
+  await advanceReturned(ports, input, found);
+}
+
+/**
+ * A background implementer gets no PostToolUse advance on its return, so its stop advances the step it was launched on (the transcript names the
+ * step's work file). Once per launch with `implementerReturned`: whichever hook claims the agent's id first advances, so a later fix round is never advanced by an earlier round's late hook.
+ * A step with produces (the test-writer's check{red}) is the agent's to finish.
+ */
+async function advanceReturned(ports: Parameters<typeof subagentStopHook>[0], input: HookInput, found: SessionRepository): Promise<void> {
+  const agent = input.agent_id;
+  if (agent === undefined || !/(^|:)implementer$/.test(input.agent_type ?? '') || input.agent_transcript_path === undefined || typeof found === 'string') return;
+  const route = await sessionRouteOf(ports.runtime.fs, found.repositoryRoot, input.session_id);
+  if (route === null || !route.live) return;
+  const open = await ports.deliver(route.task, input.scratchpad_dir);
+  if (open === null) return;
+  const step = ports.routes.route(route.skill)?.steps.find((candidate) => candidate.id === open.position);
+  if (step === undefined || step.work === null || step.produces.length > 0) return;
+  const raw = await ports.runtime.fs.readText(input.agent_transcript_path).catch(() => '');
+  if (!raw.includes(`work-${step.id}.md`)) return;
+  if (!(await claimAdvance(ports.runtime.fs, input.session_id, agent))) return;
+  try {
+    await ports.advance({ task: route.task, cause: 'route-next', ...(input.scratchpad_dir === undefined ? {} : { scratchpadDir: input.scratchpad_dir }) });
+  } catch (error) {
+    await releaseAdvance(ports.runtime.fs, input.session_id, agent);
+    throw error;
+  }
+}
+
+async function saveRound(ports: { runtime: Runtime; routes: RouteRegistry }, input: HookInput, found: SessionRepository): Promise<void> {
   const { runtime, routes } = ports;
-  if (!isImplementer(input.agent_type) || input.agent_transcript_path === undefined || typeof found === 'string') return;
+  if (!isTaskWorker(input.agent_type) || input.agent_transcript_path === undefined || typeof found === 'string') return;
   const skip = (reason: string): void => void process.stderr.write(`ambicode subagent-stop: skipped, ${reason}\n`);
-  const final = finalReportOf(await runtime.fs.readText(input.agent_transcript_path).catch(() => ''));
-  const route = await liveRouteOf(runtime.fs, found.repositoryRoot, input.session_id);
-  if (route === null) return skip(`no live route for session ${input.session_id}`);
+  const raw = await runtime.fs.readText(input.agent_transcript_path).catch(() => '');
+  const text = finalReportOf(raw);
+  if (text === null || text.trim() === '') return skip(`no final report in ${input.agent_transcript_path}`);
+  // The pointer line main's own reply carries is no round of work; the test-writer's block is headed `Tests:`, and a `Gaps:` line alone still holds gaps.
+  if (!/^\s*(Changed|Tests|Gaps):/im.test(text)) return skip(`no Changed block in the final report of ${input.agent_transcript_path}`);
+  const route = await sessionRouteOf(runtime.fs, found.repositoryRoot, input.session_id);
+  if (route === null) return skip(`no route for session ${input.session_id}`);
+  if (!route.live && !namesTask(raw, route.task)) return skip(`route ${route.routeId} ended and ${input.agent_transcript_path} never names task ${route.task}`);
   const dir = taskDirFor(found.repositoryRoot, route.task, '.', dirKindFor(route.skill));
   await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), async (ledger) => {
     const read = await ledger.read();
@@ -35,26 +71,13 @@ export async function subagentStopHook(ports: { runtime: Runtime; routes: RouteR
     const head = entries.find((entry) => entry.kind === 'route' && entry.id === route.routeId);
     const def = routes.route(route.skill);
     if (head === undefined || def === undefined || def === null) return skip(`route ${route.routeId} is not in the ledger or the route set`);
-    const chain = buildChain(entries, head);
-    const fold = foldRoute(def, chain);
-    const deps = { runtime, session: input.session_id, context: null, ledger };
-    const closing = fold.position !== null && isClosing(fold, fold.position);
-    // At the closing step the implementer saves the report itself (`note save --kind report`) and ends on one line: main gets the report once.
-    const saved = closing ? entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'report' && entry['route'] === route.routeId) : undefined;
-    const text = saved === undefined ? final : await runtime.fs.readText(path.join(dir.repositoryRoot, String(saved['path']))).catch(() => final);
-    if (text === null || text.trim() === '') return skip(`no final report in ${input.agent_transcript_path}`);
-    if (!closing) {
-      await saveNote(deps, { task: route.task, kind: 'changed', body: text, route: route.routeId });
-      return;
-    }
-    // No saved report: the final message stands as the report, and the gap tells the reader it may be only the closing line.
-    const unsaved = saved === undefined ? await ledger.append({ kind: 'limit', route: route.routeId, which: 'report-not-saved', count: 1, message: text.trim() }) : null;
-    // The model sometimes opens with a line of narration before the report; 2 of 6 eval runs saved it above "# Task report".
-    const withGap = unsaved === null ? chain : buildChain([...entries, unsaved], head);
-    const report = text.replace(/^[\s\S]*?(?=^#{1,6} )/m, '');
-    const missing = unstated(gapsOf(withGap.entries, currentIn(def, withGap)), report);
-    if (saved !== undefined && missing.length === 0) return;
-    const body = missing.length === 0 ? report : `${report.trimEnd()}\n\nNot verified (left out above)\n${missing.map((gap) => `- ${gap}`).join('\n')}`;
-    await saveNote(deps, { task: route.task, kind: 'report', body, route: route.routeId });
+    // A repeated stop of the same agent saves nothing twice.
+    const again = entries.some((entry) => entry.kind === 'note' && entry['note'] === 'changed' && entry['route'] === route.routeId && entry['agent'] === input.agent_id && entry['contentHash'] === contentHash(`${text.trimEnd()}\n`));
+    if (again) return;
+    await saveNote({ runtime, session: input.session_id, context: null, ledger }, { task: route.task, kind: 'changed', body: text, route: route.routeId, fields: { gaps: gapLinesOf(text), ...(input.agent_id === undefined ? {} : { agent: input.agent_id }) } });
+    if (route.live) return;
+    // The route ended before this stop: its report and summary were written without this round.
+    if (def.skill === 'task') await writeTaskReport(runtime, routes, dir, ledger, def, head);
+    else await writeSummary(runtime, routes, dir, ledger);
   });
 }

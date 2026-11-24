@@ -13,12 +13,8 @@ import { searchIndexFor, type FolderRow } from '#modules/context/search-index';
 import type { Runtime } from '#types/composition';
 import { LAYER_NAMES, type Declaration, type LayerName, type MapCandidate, type MapSymbol } from '#types/modules/search';
 
-/** What the map is, once, above its JSON. It replaces the `layers:` debug line, which nothing parsed; the model had no explanation of the row tuples or of `limitations`. */
-export const MAP_LEGEND = [
-  'Map: files ranked by how many request words they match in paths, contents, names and UI text; built by script, unverified.',
-  'candidates: [path, score (relative; higher = more request words), why matched, line spans to open].',
-  'limitations: request words the map could not use (found in no code file, or too common).',
-].join('\n');
+/** What the map is, the one line above its Read list. */
+export const MAP_LEGEND = 'Map: files ranked by how many request words they match in paths, contents, names and UI text; built by script, unverified.';
 
 /** The one line a map with no rows ends with, and the limitation the ledger keeps for it. */
 const EMPTY_MAP = 'The map found no files for this request; search the repository yourself with your own tools.';
@@ -56,7 +52,7 @@ interface MapResult {
   limitations: string[];
   /** Where each pool stage dropped or moved a file (`listDropped`: under the floor or past TOP_ROWS); the offline replay reads it. Not in `entry`, not printed. */
   debug: { folded: Record<string, string | null>; spreadDropped: string[]; listDropped: string[] };
-  /** MAP_LEGEND (three lines), then compact JSON. */
+  /** MAP_LEGEND, the Read list (`path:spans` per row), then `limitations:` when notes exist, then the EMPTY_MAP line when no row is listed. */
   text: string;
   bytes: number;
   /** The `map` ledger entry's fields. */
@@ -410,11 +406,8 @@ export async function buildMap(runtime: Runtime, input: MapInput): Promise<MapRe
   // An empty map is said, not dropped: 3 of 10 bench maps were empty (requests in plain words) and the model never learned it had to search.
   const empty = ordered.length === 0;
   if (empty) limitations.push(EMPTY_MAP);
-  const document = {
-    candidates: ordered.map((candidate) => [candidate.path, candidate.score, candidate.reasons, ...(candidate.spans === undefined ? [] : [candidate.spans])]),
-    ...(notes.length === 0 ? {} : { limitations: notes }),
-  };
-  const text = `${MAP_LEGEND}\n${JSON.stringify(document)}${empty ? `\n${EMPTY_MAP}` : ''}`;
+  const readList = empty ? [] : [`Read (${ordered.length} files, one Read call each, in one turn, at the lines listed):`, ...ordered.map((candidate) => candidate.spans === undefined ? candidate.path : `${candidate.path}:${candidate.spans.join(',')}`)];
+  const text = [MAP_LEGEND, ...readList, ...(notes.length === 0 ? [] : [`limitations: ${notes.join('; ')}`]), ...(empty ? [EMPTY_MAP] : [])].join('\n');
   const bytes = Buffer.byteLength(text);
   return {
     layers, terms: { pass1, pass2 }, candidates: ordered, pool, symbols, collisions, limitations, debug: { folded, spreadDropped, listDropped }, text, bytes,

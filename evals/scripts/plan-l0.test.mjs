@@ -204,7 +204,7 @@ describe('search hit files never read', () => {
 });
 
 describe('delivered map rows and listed docs', () => {
-  const draft = '{"candidates":[["src/opened.ts",3],["src/listed.ts",2],["src/never.ts",1]]}\nDocumentation files (path, bytes): docs/guide.md 120, docs/other.md 80\n';
+  const draft = 'Map: legend\nRead (3 files, one Read call each, in one turn, at the lines listed):\nsrc/opened.ts:3-6,10\nsrc/listed.ts\nsrc/never.ts:1\nlimitations: a note\nDocumentation files (path, bytes): docs/guide.md 120, docs/other.md 80\n';
   const model = { plan: 'x', delivered: [draft], calls: [read('src/opened.ts', { offset: 50, limit: 10 }), bash('ls src', 'listed.ts\nsrc/listed.ts'), read('docs/guide.md')] };
 
   it('a row the model never opened or named is unseen; one it read is not', () => {
@@ -213,6 +213,12 @@ describe('delivered map rows and listed docs', () => {
 
   it('a listed doc is unseen unless the model read it or a command named it', () => {
     analyse(model, (result) => assert.deepEqual(result.docs, { total: 2, unseen: ['docs/other.md'] }));
+  });
+
+  it('a map delivered in two texts counts its rows once; a first text with two projects counts both', () => {
+    analyse({ plan: 'x', delivered: [draft, draft] }, (result) => assert.equal(result.rows.total, 3));
+    const two = 'Project a:\nRead (1 files, x):\na/one.ts:1\nProject b:\nRead (1 files, x):\nb/two.ts\n';
+    analyse({ plan: 'x', delivered: [two, two] }, (result) => assert.equal(result.rows.total, 2));
   });
 
   it('rows delivered as a route command\'s output are found, and that output does not count as the model seeing them', () => {

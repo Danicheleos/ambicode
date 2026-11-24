@@ -4,7 +4,7 @@ import { saveNote } from '#modules/evidence/notes';
 import { AmbicodeError } from '#util/errors';
 import { delegatedAt, routeTools, taskOf } from './route.ts';
 import type { Runtime } from '#types/composition';
-import { SAVE_KINDS, type SaveKind } from '#types/modules/evidence';
+import { CLI_SAVE_KINDS, type SaveKind } from '#types/modules/evidence';
 import type { ParsedArgs, CliCommand } from '../../types/cli.ts';
 
 export const NOTE_SAVE_OPTIONS = {
@@ -27,8 +27,8 @@ interface NoteSaveOutput {
  */
 export async function runNoteSave(runtime: Runtime, args: ParsedArgs): Promise<NoteSaveOutput> {
   const kind = args.value('kind');
-  if (kind === null || !(SAVE_KINDS as readonly string[]).includes(kind)) {
-    throw new AmbicodeError('bad-argument', `"note save" needs --kind ${SAVE_KINDS.join(', ')}.`, { field: 'kind' });
+  if (kind === null || !(CLI_SAVE_KINDS as readonly string[]).includes(kind)) {
+    throw new AmbicodeError('bad-argument', `"note save" needs --kind ${CLI_SAVE_KINDS.join(', ')}.`, { field: 'kind' });
   }
   const task = taskOf('note save', args);
   const body = (await runtime.stdin.read()) ?? null;
@@ -37,7 +37,7 @@ export async function runNoteSave(runtime: Runtime, args: ParsedArgs): Promise<N
     delegated: delegatedAt(tools, view, await context.entries(task)),
     saved: await saveNote({ runtime, session, context }, { task, kind: kind as SaveKind, body, route: view?.routeId ?? null }),
   }));
-  // The implementer saves the closing report while its step is in flight: the hooks hand main the pointer and close the route, so this save does not advance it.
+  // A subagent saves while its step is in flight: the hooks hand main the next step, so this save does not advance the route.
   const next = delegated ? null : await runCommandTail({ engine: tools.engine }, { task, cause: 'note save' });
   return { command: 'note save', task, kind: kind as SaveKind, path: saved.path, ...(next === null ? {} : { next: next.text }) };
 }
@@ -48,7 +48,7 @@ function renderNoteSave(output: NoteSaveOutput): string {
 
 export const noteSaveCommand: CliCommand = {
   name: 'note save',
-  summary: "Save a skill's note from stdin (--kind investigation|notes|result|report).",
+  summary: "Save a skill's note from stdin (--kind investigation|notes|result).",
   options: NOTE_SAVE_OPTIONS,
   run: async (runtime, args) => {
     const output = await runNoteSave(runtime, args);

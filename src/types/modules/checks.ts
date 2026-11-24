@@ -9,11 +9,11 @@ export type CheckEntry = Extract<TypedEntry, { kind: 'check' }>;
 
 export const GATE = 'check-only-unauthorized';
 
-export interface CheckOnlyInput { task: string; name: string; project: string | null; files: string[]; phase: 'green'; approve: string[]; decline: string[]; raise?: boolean; /** The caller's own start or the user's answer already is the consent: a run that would ask is allowed; a forbidden one still refuses. */ consented?: boolean }
+export interface CheckOnlyInput { task: string; name: string; project: string | null; files: string[]; phase: 'red' | 'green'; approve: string[]; decline: string[]; raise?: boolean; /** The user's answer to the whole-project question already is the consent for an all-form key: it is allowed; a `propose` key still asks and a forbidden one still refuses. */ consented?: boolean }
 
 export type CheckOnlyOutcome =
   | { outcome: 'ran'; entry: CheckEntry; proof: ProofVerdict }
-  | { outcome: 'not-run'; status: 'timeout' | 'spawn-failed'; detail: string }
+  | { outcome: 'not-run'; key: string; status: 'timeout' | 'spawn-failed'; detail: string }
   | { outcome: 'waiting'; gate: typeof GATE; key: string }
   | { outcome: 'declined'; key: string };
 
@@ -37,4 +37,4 @@ export interface ChangedPath {
 
 type ProofVerdict =
   | { proven: true }
-  | { proven: false; cause: 'nonzero-exit' };
+  | { proven: false; cause: 'nonzero-exit' | 'zero-exit' | 'not-run' };

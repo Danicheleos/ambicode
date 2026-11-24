@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { checkFixture, COMMAND_PACK, CHECK_CONFIG } from '#testing/fixtures/check-fixture';
 import { runFormat } from './format.ts';
@@ -52,6 +52,46 @@ describe('format (07-F)', () => {
       await env.fx.repo.write('src/b.ts', 'x\n');
       env.runner.out = { exitCode: 2 };
       assert.deepEqual((await format(env)).map((entry) => [entry.outcome, entry.exit]), [['failed', 2]]);
+    } finally {
+      await env.fx.dispose();
+    }
+  });
+
+  it('B6 a format run keeps its whole output in a file named by the entry; a formatter that never started records why', async () => {
+    const env = await formatFixture();
+    try {
+      await env.start();
+      await env.fx.repo.write('src/b.ts', 'x\n');
+      env.runner.out = { exitCode: 2, stdout: '[error] No files matching the pattern were found\n' };
+      const [failed] = await format(env);
+      assert.match(String(failed?.['output']), /^\.ambicode\/tasks\/ord-7\/checks\/app-format_1\.log$/);
+      assert.match(await readFile(path.join(env.fx.repo.root, String(failed?.['output'])), 'utf8'), /No files matching/);
+      env.runner.out = { kind: 'spawn-failed', exitCode: null, failure: 'spawn sh ENOENT' };
+      const [spawn] = await format(env);
+      assert.deepEqual([spawn?.outcome, spawn?.exit, spawn?.['output'], spawn?.['detail']], ['failed', null, undefined, 'The check could not be started: spawn sh ENOENT.']);
+      // R5: a formatter killed at the deadline did start, so its partial output is kept and the entry says it timed out.
+      env.runner.out = { kind: 'timed-out', stdout: 'half\n' };
+      const [timedOut] = await format(env);
+      assert.deepEqual([timedOut?.outcome, timedOut?.exit, timedOut?.['detail']], ['failed', null, 'the formatter timed out']);
+      assert.match(await readFile(path.join(env.fx.repo.root, String(timedOut?.['output'])), 'utf8'), /half/);
+    } finally {
+      await env.fx.dispose();
+    }
+  });
+
+  it('B2 a touched file deleted since the baseline is not passed to the formatter, and a project with only deleted files has no entry', async () => {
+    const env = await formatFixture();
+    try {
+      await env.fx.repo.write('src/b.ts', 'x\n');
+      await env.fx.repo.write('src/c.ts', 'y\n');
+      await env.fx.repo.commitAll('b and c');
+      await env.start();
+      await rm(path.join(env.fx.repo.root, 'src/b.ts'));
+      env.runner.out = { exitCode: 0 };
+      assert.deepEqual((await format(env)).map((entry) => [entry.outcome]), []);
+      await writeFile(path.join(env.fx.repo.root, 'src/c.ts'), 'z\n');
+      const [entry] = await format(env);
+      assert.deepEqual([entry?.outcome, env.runner.calls], ['formatted', [["fmt 'src/c.ts'"]]]);
     } finally {
       await env.fx.dispose();
     }

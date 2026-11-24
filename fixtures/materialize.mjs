@@ -101,7 +101,7 @@ async function configFor(destination, wires, policyFiles = [], stackPacks = []) 
     for (const [binary, rest] of tools[slot] ?? []) {
       if (!(await access(path.join(destination, binary)).then(() => true, () => false))) continue;
       const command = `./${binary} ${rest}`;
-      checks[slot] = { all: command.replace(' {file}', ''), file: command };
+      checks[slot] = { all: command.replace(' {file}', ''), file: command, ...(slot === 'unit' ? { tests: true } : {}) };
     }
   }
   const python = await access(path.join(destination, 'pyproject.toml')).then(() => true, () => false);

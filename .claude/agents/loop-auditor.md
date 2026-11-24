@@ -1,7 +1,7 @@
 ---
 name: loop-auditor
 description: Independent read-only auditor of a tuning loop. Reviews what was done, the cases and the reports, and writes a conclusion.
-model: claude-fable-5-1
+model: claude-opus-5-5
 effort: medium
 tools: Read, Glob, Grep, Bash, Write
 ---

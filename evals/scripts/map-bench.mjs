@@ -21,11 +21,15 @@ export function promptOf(markdown) {
   return body.split(/\r?\n/).filter((line) => !line.startsWith('Do not change anything.')).join('\n').trim();
 }
 
-/** Candidate paths (ranked) from the stdout of `route start`, or null when no map was printed; one project's JSON line each, in project order. The text carries no terms: they are the ledger's (`ledgerMapOf`). */
+/** Candidate paths (ranked) from the stdout of `route start`, or null when no map was printed; one project's Read list each, in project order. A map with no Read list is an empty map. The text carries no terms: they are the ledger's (`ledgerMapOf`). */
 export function mapOf(stdout) {
-  const lines = stdout.split('\n').filter((row) => row.startsWith('{"candidates"'));
-  if (lines.length === 0) return null;
-  return { files: lines.flatMap((line) => JSON.parse(line).candidates.map((row) => row[0])) };
+  const lines = stdout.split('\n');
+  if (!lines.some((row) => row.startsWith('Map: '))) return null;
+  const files = lines.flatMap((line, at) => {
+    const header = /^Read \((\d+) files/.exec(line);
+    return header === null ? [] : lines.slice(at + 1, at + 1 + Number(header[1])).map((row) => row.replace(/:\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/, ''));
+  });
+  return { files };
 }
 
 /** The call's `map` entry of a task's ledger in the scratch clone: one per `search.map` call, the terms of the first project and the candidates of all projects summed. */

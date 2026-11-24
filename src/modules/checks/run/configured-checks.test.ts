@@ -10,7 +10,7 @@ import { runFormat } from './format.ts';
 
 // The pack a user copies from init: it names lint/unit/e2e only, and the project's checks are named differently.
 const SHIPPED = (async () => (await readFile(path.join(REPO_ROOT, 'policies/common/common-checks.yaml'), 'utf8')).replace('rules: []', 'replaces: builtin/common-checks\nrules: []'))();
-const CONFIG = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}" }', 'test: { all: "jest", file: "jest {file}" }')
+const CONFIG = CHECK_CONFIG.replace('unit: { all: "jest", file: "jest {file}", tests: true }', 'test: { all: "jest", file: "jest {file}", tests: true }')
   .replace('      e2e: { all: null, file: "pw {file}" }\n', '      e2e: { all: null, file: "pw {file}" }\n      "typecheck-spec": { all: "tsc -p spec", file: null }\n');
 
 describe('a configured check runs unless a pack narrows it', () => {

@@ -6,6 +6,18 @@ import { planBodyOf } from '#modules/evidence/notes';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { HandlerInput } from '#types/harness';
 import { toPosix } from '#util/glob';
+import { AmbicodeError, messageOf } from '#util/errors';
+
+/** A plan file's text; a file that is not there is no plan (null), but one that is there and cannot be read is stated, not run as if there were none. */
+export async function readPlan(input: HandlerInput, file: string): Promise<string | null> {
+  try {
+    return await input.runtime.fs.readText(file);
+  } catch (cause) {
+    // ENOTDIR: a path under a file (`--plan README.md/x.md`) names nothing, like a missing one.
+    if ((cause as NodeJS.ErrnoException).code === 'ENOENT' || (cause as NodeJS.ErrnoException).code === 'ENOTDIR') return null;
+    throw new AmbicodeError('plan-unreadable', `The plan ${file} cannot be read: ${(cause as NodeJS.ErrnoException).code ?? messageOf(cause)}.`, { field: 'plan', cause });
+  }
+}
 
 /**
  * The plan a task implements, its iteration count, and the brief from the iteration it starts at. An unnamed start briefs
@@ -13,8 +25,11 @@ import { toPosix } from '#util/glob';
  * Every brief opens with the plan's header (before the first iteration: goal, requirements, decisions) and closes with every other level-2 section after the first iteration.
  */
 export async function briefOf(input: HandlerInput, entries: readonly LedgerEntry[], through?: number): Promise<{ planPath: string | null; iteration: number; iterations: number; through: number; brief: string | null }> {
-  const planPath = input.args.plan ?? (entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'plan')?.['path'] as string | undefined) ?? null;
-  const plan = planPath === null ? null : await input.runtime.fs.readText(path.resolve(input.dir.repositoryRoot, planPath)).catch(() => null);
+  // The plan is the --plan file, else the latest `plan` note's path, else the task's own plan.md when it is there and not empty (a draft run on unaccepted has no note).
+  const noted = input.args.plan ?? (entries.findLast((entry) => entry.kind === 'note' && entry['note'] === 'plan')?.['path'] as string | undefined) ?? null;
+  const own = noted !== null ? null : await readPlan(input, input.dir.plan);
+  const planPath = noted ?? (own === null || own.trim() === '' ? null : toPosix(path.relative(input.dir.repositoryRoot, input.dir.plan)));
+  const plan = noted === null ? (planPath === null ? null : own) : await readPlan(input, path.resolve(input.dir.repositoryRoot, noted));
   const done = doneIterations(entries);
   const named = input.args.iteration;
   const headings = plan === null ? [] : iterationHeadings(plan);

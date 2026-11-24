@@ -18,7 +18,7 @@ export type OnError =
   | { kind: 'stop'; reason: Exit };
 
 export type When =
-  | { predicate: 'args.hasRequirement' | 'args.hasMergeRequest' | 'mr.requirements' | 'requirements.missing' | 'estimate.asks' | 'estimate.run' | 'map.empty' | 'iteration.named' | 'iteration.unnamed' | 'review.offered' | 'review.unasked' | 'checks.auto' | 'checks.offer' | 'revised' }
+  | { predicate: 'args.hasRequirement' | 'args.hasMergeRequest' | 'mr.requirements' | 'requirements.missing' | 'estimate.asks' | 'estimate.run' | 'map.empty' | 'iteration.named' | 'review.unasked' | 'checks.auto' | 'checks.offer' | 'plan.tests' | 'revised' | 'unrevised' }
   | { predicate: 'gate.is' | 'gate.isnt'; gate: string; option: string }
   | { predicate: 'any'; of: When[] };
 
@@ -70,7 +70,6 @@ export const HANDLER_NAMES = [
   'context.list',
   'plan.critic',
   'evidence.plan.accept',
-  'evidence.report',
   'task.start',
   'task.verdict',
   'checks.baseline',
@@ -78,6 +77,7 @@ export const HANDLER_NAMES = [
   'checks.approved',
   'checks.scope',
   'checks.runnable',
+  'checks.red',
   'review.evaluate',
   'review.estimate',
   'review.page',
@@ -224,10 +224,10 @@ export interface Engine {
   deliver(task: string, scratchpadDir?: string): Promise<StepMessage | null>;
   /** Stop: the checks on the final message under one ledger lock and the single block they may cause. */
   stopHook(input: HookInput, found: SessionRepository): Promise<StopHookOutput | null>;
-  /** SubagentStop: the implementer's final report, read from its transcript (at the closing step: the report it saved itself) and saved as a note of the live route. */
+  /** SubagentStop: the implementer's final message, read from its transcript and saved as a `changed` note of the session's live route, or of the one that ended last when the transcript names its task. */
   subagentStopHook(input: HookInput, found: SessionRepository): Promise<void>;
   /** Ends the task's live route with an `exit` entry. */
-  stop(task: string, reason: Exit, detail?: string, scratchpadDir?: string): Promise<void>;
+  stop(task: string, reason: Exit, detail?: string, scratchpadDir?: string): Promise<string | null>;
   /** Runs a guarded command's body with the route the call speaks for resolved and its context supplied. */
   command<T>(spec: GuardedCommand, request: { task: string }, body: (scope: CommandScope) => Promise<T>): Promise<T>;
 }

@@ -15,7 +15,7 @@
       },
       {
         "matcher": "Agent|Task",
-        "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs", "hook"] }]
+        "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs", "hook"], "timeout": 600 }]
       },
       {
         "matcher": "Glob",
@@ -50,7 +50,7 @@
     ],
     "SubagentStop": [
       {
-        "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs", "hook"] }]
+        "hooks": [{ "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs", "hook"], "timeout": 600 }]
       }
     ],
     "Stop": [
