@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { routeFixture } from '#testing/fixtures/route-fixture';
+import { CONFIG, routeFixture } from '#testing/fixtures/route-fixture';
 import { scriptHandler } from './script.ts';
 import type { AmbicodeError } from '#util/errors';
 
@@ -158,7 +158,7 @@ steps:
 
   it('a script the engine had to kill names its stage: the last line it wrote to stderr', async () => {
     const run = async (stderr: string) => {
-      const input = { params: ['brief'], view: { skill: 'review', task: 't', mode: 'interactive' }, dir: { repositoryRoot: '/r', root: '/r/t', steps: '/r/t/steps', plan: '/r/t/plan.md' }, args: {}, ledger: { read: async () => ({ state: 'ok', entries: [] }) }, runtime: { pluginRoot: '/p', cwd: '/r', fs: { readText: async () => { throw new Error('no plan'); } }, runner: { run: async () => ({ kind: 'timed-out', stdout: '', stderr, exitCode: null, failure: null }) } } };
+      const input = { params: ['brief'], view: { skill: 'review', task: 't', mode: 'interactive' }, dir: { repositoryRoot: '/r', root: '/r/t', steps: '/r/t/steps', plan: '/r/t/plan.md' }, args: {}, ledger: { read: async () => ({ state: 'ok', entries: [] }) }, runtime: { pluginRoot: '/p', cwd: '/r', fs: { readText: async (file: string) => { if (file.endsWith('config.yaml')) return CONFIG; throw new Error('no plan'); } }, runner: { run: async () => ({ kind: 'timed-out', stdout: '', stderr, exitCode: null, failure: null }) } } };
       return scriptHandler(input as never);
     };
     const named = await run('brief: listing the checkout files with git ls-files\nbrief: scanning 8000 files for the 300 names the diff shares with them\n');

@@ -67,16 +67,14 @@ function evaluate(when: When, all: readonly LedgerEntry[], context: FoldContext,
     // Only an interactive session is offered anything: a headless one has no one to answer, so the predicate does not hold for it.
     case 'iteration.named': return typeof context.args.iteration === 'number' && context.args.headless !== true;
     // Every interactive run reviews, named iteration or not, unless `--no-review`; a headless run starts no reviewer. The end checks keep the plain predicates.
-    case 'review.unasked': return context.args.headless !== true && context.args.noReview !== true;
-    // Only a full key (no file form) is asked about, in every run (a headless one takes the skip default at the print); the scoped ones run unasked, so a project without one has nothing to offer.
-    case 'checks.offer': return Number(all.findLast((entry) => entry.kind === 'baseline')?.['full']) > 0;
+    case 'review.unasked': return context.args.headless !== true && context.args.noReview !== true && !all.some((entry) => entry.kind === 'step' && entry['step'] === 'brief' && entry['code'] === 'input-too-large');
     // The tests the plan names are written first only when the task follows a plan (task.start records its `planPath`) and a test key (`tests: true`, counted by the baseline) can run them by file.
     case 'plan.tests': {
       const baseline = all.findLast((entry) => entry.kind === 'baseline');
       const start = all.findLast((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['status'] === 'completed');
       return typeof start?.['planPath'] === 'string' && Number(baseline?.['tests']) > 0;
     }
-    // The end checks of the scoped keys run without a question where one route covers every iteration, or a headless run named one (nothing else will); a full key waits for checks-offer either way.
+    // The end checks of the scoped keys run without a question where one route covers every iteration, or a headless run named one (nothing else will); a whole-project key is checks.scope's own end rule.
     case 'checks.auto': return typeof context.args.iteration !== 'number' || context.args.headless === true;
     case 'revised': return opener?.kind === 'revise' && opener['from'] === step.id;
     // No revise opened the window: the first pass of the chain up to this step (the plan critic runs there only).

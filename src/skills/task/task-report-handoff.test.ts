@@ -32,7 +32,7 @@ const transcript = (final: 'handback' | 'text', text: string, command = 'route n
   return [
     line('user', 'Implement the work described in work-change.md.'),
     line('assistant', [{ type: 'text', text: 'Reading the work file.' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command } }]),
-    line('user', [{ type: 'tool_result', tool_use_id: 't1', content: 'Step checks-offer' }]),
+    line('user', [{ type: 'tool_result', tool_use_id: 't1', content: 'Step review-agent' }]),
     line('assistant', final === 'handback' ? [{ type: 'tool_use', id: 't2', name: 'SubagentHandback', input: { message: text } }] : [{ type: 'text', text }]),
   ].join('\n') + '\n';
 };
@@ -75,7 +75,7 @@ describe('the implementer closes its own step and the route builds the report', 
     for (const form of ['handback', 'text'] as const) {
       await withTask(async (t, send, file) => {
         await t.start();
-        assert.equal((await implementerNext(t)).position, 'checks-offer');
+        assert.equal((await implementerNext(t)).position, 'review-agent');
         await send(stopped(await file(form, CHANGED)));
         const [note] = await notes(t, 'changed');
         assert.ok(note !== undefined, form);
@@ -89,7 +89,7 @@ describe('the implementer closes its own step and the route builds the report', 
   it('SubagentStop saves nothing for a final message with no Changed: block, such as the pointer line', async () => {
     await withTask(async (t, send, file) => {
       await t.start();
-      assert.equal((await implementerNext(t)).position, 'checks-offer');
+      assert.equal((await implementerNext(t)).position, 'review-agent');
       await send(stopped(await file('text', `Task report: ${REPORT_PATH}`)));
       assert.deepEqual(await notes(t, 'changed'), []);
     });
@@ -98,7 +98,7 @@ describe('the implementer closes its own step and the route builds the report', 
   it('SubagentStop saves a message that has Gaps: lines and no Changed: block, so its gaps reach the report', async () => {
     await withTask(async (t, send, file) => {
       await t.start();
-      assert.equal((await implementerNext(t)).position, 'checks-offer');
+      assert.equal((await implementerNext(t)).position, 'review-agent');
       await send(stopped(await file('text', 'Checks: app/unit: passed\nGaps: the null list is not handled')));
       const [note] = await notes(t, 'changed');
       assert.deepEqual(note?.['gaps'], ['the null list is not handled']);
@@ -127,8 +127,8 @@ describe('the implementer closes its own step and the route builds the report', 
       await t.start({ headless: true });
       await t.edit();
       await t.check('green', null, 1);
-      await t.check('green', null, 1); // the first red green run sends the first round to fix; the second leaves the key's newest green run red, so the verdict ends the route blocked
-      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'blocked', 'the implementer\'s route next ended the route');
+      await t.check('green', null, 1); // the first red green run sends the first round to fix; the second leaves the key's newest green run red, which ends the route done with the key in Not verified
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done', 'the implementer\'s route next ended the route');
       const final = await file('handback', LAST);
       await send(stopped(final));
       await send(stopped(final));
@@ -239,29 +239,28 @@ describe('the implementer closes its own step and the route builds the report', 
     });
   });
 
-  it('PostToolUse Agent hands main the step the implementer reached: the full-checks question, with no route next turn of its own', async () => {
+  it('PostToolUse Agent hands main the step the implementer reached: the review step, with no route next turn of its own', async () => {
     await withTask(async (t, send, file) => {
       await t.start();
       await implementerNext(t);
       await send(stopped(await file('text', CHANGED)));
       const asked = (await t.kinds('gate')).length;
       const out = (await send(returned())) as { hookSpecificOutput?: { hookEventName: string; additionalContext: string } };
-      assert.equal((await t.kinds('gate')).length, asked, 'delivering the question again prints no second gate');
+      assert.equal((await t.kinds('gate')).length, asked, 'delivering the step prints no gate');
       assert.equal(out.hookSpecificOutput?.hookEventName, 'PostToolUse');
-      assert.match(out.hookSpecificOutput!.additionalContext, /Run the full checks/);
-      assert.match(out.hookSpecificOutput!.additionalContext, /\[ambicode gate checks-offer /);
+      assert.match(out.hookSpecificOutput!.additionalContext, /Independent review/);
     });
   });
 
-  it('an implementer that returns with no check and no route next: the hook advances past change and main gets the next step, with no command to run', async () => {
+  it('an implementer that returns with no check and no route next: the hook advances past change and main gets the next step, not the implementer again', async () => {
     await withTask(async (t, send) => {
       await t.start();
       await t.edit();
       const prompt = `Implement the work described in ${path.join(t.dir, 'steps', 'work-change.md')}. The code is in the checkout.`;
       const out = (await send({ ...returned(), tool_input: { subagent_type: 'ambicode:implementer', prompt } })) as { hookSpecificOutput?: { additionalContext: string } };
       const text = out.hookSpecificOutput!.additionalContext;
-      assert.match(text, /Run the full checks/);
-      assert.doesNotMatch(text, /route next|Launch the `ambicode:implementer`/);
+      assert.match(text, /Independent review/);
+      assert.doesNotMatch(text, /Launch the `ambicode:implementer`/);
       assert.equal((await t.kinds('check')).filter((entry) => entry['phase'] === 'green').length, 0, 'the implementer recorded no green check');
       assert.ok((await t.kinds('step')).some((entry) => entry['step'] === 'change' && entry['status'] === 'completed'));
     });
@@ -280,7 +279,7 @@ describe('the implementer closes its own step and the route builds the report', 
       await send(stopped(await file('text', CHANGED, 'ls'), { agent_id: bg }));
       assert.equal((await t.kinds('step')).filter((entry) => entry['step'] === 'change' && entry['status'] === 'completed').length, 1, 'a second stop advances nothing');
       const out = (await send({ ...launched, tool_response: { status: 'completed', agentId: bg, content: [] } })) as { hookSpecificOutput?: { additionalContext: string } };
-      assert.match(out.hookSpecificOutput!.additionalContext, /Run the full checks/, 'the foreground return after the stop only delivers');
+      assert.match(out.hookSpecificOutput!.additionalContext, /Independent review/, 'the foreground return after the stop only delivers');
       assert.equal((await t.kinds('step')).filter((entry) => entry['step'] === 'change' && entry['status'] === 'completed').length, 1);
     });
   });
@@ -300,11 +299,12 @@ describe('the implementer closes its own step and the route builds the report', 
           return send(stopped(transcriptPath, { agent_id: agentId }));
         };
         const fixes = async () => (await t.kinds('step')).filter((entry) => entry['step'] === 'fix' && entry['status'] === 'completed').length;
+        // The fix leaves the end check red: the route's own revise delivers round 2.
+        t.runner.outFor = (command) => (command.startsWith('jest') ? { exitCode: 1, stdout: 'FAIL src/orders.spec.ts\n' } : null);
         if (order === 'stop first') await stop(`r1-${run}`);
         else await post(`r1-${run}`);
         assert.equal(await fixes(), 1, order);
-        assert.equal((await t.hook('review-again', 'run')).position, 'review-agent');
-        assert.equal((await t.review([finding({ id: 'F2' })])).position, 'fix', 'round 2 is delivered');
+        assert.equal((await t.kinds('step')).filter((entry) => entry['step'] === 'fix' && entry['status'] === 'delivered').length, 2, 'round 2 is delivered');
         if (order === 'stop first') {
           assert.match((await post(`r1-${run}`)).hookSpecificOutput!.additionalContext, /step fix\b/, 'round 1\'s late PostToolUse delivers round 2');
         } else {
@@ -325,7 +325,7 @@ describe('the implementer closes its own step and the route builds the report', 
       const run = randomUUID();
       const returnedOn = async (step: string) => ((await send({ ...returned(), tool_response: { status: 'completed', agentId: `a-${step}-${run}` }, tool_input: { subagent_type: 'ambicode:implementer', prompt: `Work on ${path.join(t.dir, 'steps', `work-${step}.md`)}.` } })) as { hookSpecificOutput?: { additionalContext: string } }).hookSpecificOutput!.additionalContext;
       assert.match(await returnedOn('change'), /step fix\b/);
-      assert.match(await returnedOn('fix'), /ended: blocked/, 'the second red round is the user\'s gate; headless takes the report-the-gap default');
+      assert.match(await returnedOn('fix'), /The route is complete/, 'the second red round asks nothing: the route ends');
       assert.ok((await t.kinds('check')).filter((entry) => entry['exit'] === 1).length >= 2, 'scope-checks ran again after the fix');
     });
   });
@@ -373,7 +373,6 @@ describe('the implementer closes its own step and the route builds the report', 
       await t.start();
       await implementerNext(t);
       await send(stopped(await file('text', CHANGED)));
-      await t.hook('checks-offer', 'skip — verification incomplete');
       const end = await t.review([]);
       assert.equal(end.position, 'complete');
       assert.match(end.text, new RegExp(`Task report: ${REPORT_PATH.replaceAll('.', '\\.')}`));
@@ -389,16 +388,13 @@ describe('the implementer closes its own step and the route builds the report', 
       await t.start();
       await implementerNext(t);
       await send(stopped(await file('text', CHANGED)));
-      await t.hook('checks-offer', 'skip — verification incomplete');
       assert.equal((await t.review([finding({ id: 'F1' })])).position, 'fix');
-      await t.edit();
-      await t.held('green');
-      const again = await t.next();
-      assert.equal(again.position, 'report-step');
       const second = 'Changed:\n- src/orders.ts:3 guard the null list found in review.\nChecks: app/unit: passed\nGaps: none\n### Cross Boundary\n- src/report.ts:9 — read the guard.';
+      await t.edit();
       await send(stopped(await file('text', second), { agent_id: 'a2' }));
       assert.equal((await notes(t, 'changed')).length, 2);
-      assert.equal((await t.hook('review-again', 'skip')).position, 'complete');
+      await t.held('green');
+      assert.equal((await t.next()).position, 'complete', 'no re-review question: the route ends after the one fix round');
       const report = await readFile(path.join(t.fx.repo.root, REPORT_PATH), 'utf8');
       assert.match(report, /\n- src\/orders\.ts:2 seed the reduce[^\n]*\n- src\/orders\.ts:3 guard the null list/);
       assert.match(report, /\n### Cross Boundary\n- src\/report\.ts:9 — read the guard\.\nChecks\n/);
@@ -425,8 +421,8 @@ describe('task route texts agree with the implementer role and the hooks', { con
       await t.edit();
       const prompt = `Implement the work described in ${path.join(t.dir, 'steps', 'work-change.md')}. The code is in the checkout.`;
       const out = (await send({ ...returned(), tool_input: { subagent_type: 'ambicode:implementer', prompt } })) as { hookSpecificOutput?: { additionalContext: string } };
-      assert.match(out.hookSpecificOutput!.additionalContext, /Run the full checks/, 'the return advanced the route past change');
-      assert.doesNotMatch(out.hookSpecificOutput!.additionalContext, /yourself/);
+      assert.match(out.hookSpecificOutput!.additionalContext, /Independent review/, 'the return advanced the route past change');
+      assert.doesNotMatch(out.hookSpecificOutput!.additionalContext, /Launch the `ambicode:implementer`/);
     });
   });
 

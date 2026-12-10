@@ -12,15 +12,6 @@
           2
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "fees/late.js",
-          "lending/domain"
-        ],
-        "near": "index|internal|boundary|context|deep|rule|encapsulation"
-      }
     ]
   },
   {
@@ -35,14 +26,6 @@
           9,
           11
         ]
-      }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "lateLine"
-        ],
-        "near": "name|names|naming|single-letter|one-letter|cryptic"
       }
     ]
   },
@@ -66,14 +49,6 @@
           24
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "chargeLateFees"
-        ],
-        "gap": true
-      }
     ]
   },
   {
@@ -95,15 +70,6 @@
           8,
           8
         ]
-      }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "chargeLateFees",
-          "onLoanReturned"
-        ],
-        "near": "twice|double|doubly|double-billing|duplicate|duplicated|duplication|overlaps|rebill|rebills|re-bill"
       }
     ]
   }

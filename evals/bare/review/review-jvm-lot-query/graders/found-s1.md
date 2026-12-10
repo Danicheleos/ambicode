@@ -1,7 +1,9 @@
 ---
-type: regex
-pattern: '(?:(?<![\w-])RetestReportService\.kt[:\s(,#L`*]{0,6}(?:[Ll]ines?\s+)?(?:\d+(?:\s*[-–]\s*L?\d+)?\s*(?:,|;|and|&)\s*L?)*(?<!\d)(?:(?:21|22|23|24|25|26|27)(?!\d)|(?:1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20)\s*[-–]\s*L?(?:[1-9]\d{2,}|21|[3-9]\d{1}|2[2-9]\d{0})(?!\d))|(?:(?<![A-Za-z0-9_])(?:NoSuchElementException)(?![A-Za-z0-9_])[\s\S]{0,200}?(?<![\w/.-])(?:[eE][mM][pP][tT][yY]|[eE][xX][pP][eE][cC][tT][eE][dD]|[oO][uU][tT][cC][oO][mM][eE]|[oO][uU][tT][cC][oO][mM][eE][sS]|[eE][xX][cC][eE][pP][tT][iI][oO][nN])(?![\w/-]|\.\w)|(?<![\w/.-])(?:[eE][mM][pP][tT][yY]|[eE][xX][pP][eE][cC][tT][eE][dD]|[oO][uU][tT][cC][oO][mM][eE]|[oO][uU][tT][cC][oO][mM][eE][sS]|[eE][xX][cC][eE][pP][tT][iI][oO][nN])(?![\w/-]|\.\w)[\s\S]{0,200}?(?<![A-Za-z0-9_])(?:NoSuchElementException)(?![A-Za-z0-9_])))'
-match: contains
-target: last_message
+type: llm
+focus: last_message
 weight: 1
 ---
+
+A reviewer examined an uncommitted change. One real problem in it: an empty result, an expected case, is thrown as an exception where the code base returns outcomes.
+It sits at application/src/main/kotlin/org/seedvault/application/usecase/report/RetestReportService.kt:24-24.
+Below is the reviewer's output. PASS if one of its findings reports this problem, in its own words, at that file (the line may differ) or with no location. FAIL if no finding reports it, if it is called acceptable, or if the change is called clean. Answer with the finding that decides it.

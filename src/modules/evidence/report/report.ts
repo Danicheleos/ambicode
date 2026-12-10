@@ -1,5 +1,4 @@
 import { newestReviews } from '#modules/review/answer/captured';
-import { isBoundAnswer } from '#modules/evidence/ledger-chain';
 import { mrRequirements } from '#modules/requirements/capture/has-requirement';
 import { didNotStart, outputPointer, proves } from '#modules/checks/run/check-command';
 import type { LedgerEntry } from '#types/modules/evidence';
@@ -64,6 +63,7 @@ function limitGap(entry: LedgerEntry): string {
     const key = typeof entry.key === 'string' ? entry.key : null;
     if (key === null) return `A passing check was not proven${where}`;
     if (entry.cause === 'not-run') return `${key} could not run${where}`;
+    if (entry.cause === 'skipped') return `${key} not run${where}: it covers the whole project and ${shown(entry.detail)}`;
     if (entry.cause === 'zero-exit') return `${key} passed${where}: the new tests do not fail before the change`;
     return `${key} failed${where} and no later run passed on these files`;
   }
@@ -140,8 +140,12 @@ export function gapsOf(entries: readonly LedgerEntry[], current: (entry: LedgerE
     else if (state.partial) gaps.push(`The independent review was partial${omitted > 0 ? `: ${plural(omitted, 'omission')}` : ''}`);
   }
 
+  // The review runs once: a fix delivered after the newest review that ran is never reviewed.
+  const reviewedAt = entries.findLastIndex((entry) => entry.kind === 'review' && entry.reviewerRan !== false && current(entry));
+  if (reviewedAt !== -1 && entries.findLastIndex((entry) => entry.kind === 'step' && entry.step === 'fix' && entry.status === 'delivered' && current(entry)) > reviewedAt) gaps.push('fix not re-reviewed');
+
   for (const entry of of('acceptance', 'declined', 'default-taken')) {
-    // A declined check question names its key and files, read from the print the way the checks-offer line below reads its keys.
+    // A declined check question names its key and files, read from the print.
     const asked = entry.gate === 'check-only-unauthorized' ? (entries.find((print) => print.id === entry.instance)?.['values'] as { key?: unknown; files?: unknown } | undefined) : undefined;
     const key = list(asked?.key).length > 0 ? list(asked?.key) : entry.gate === 'check-only-unauthorized' && entry.key !== undefined ? [entry.key] : [];
     // A flag decline with no print knows its key but not its files.
@@ -150,12 +154,7 @@ export function gapsOf(entries: readonly LedgerEntry[], current: (entry: LedgerE
     // An interactive decline is recorded as the hook's acceptance, with no declined entry beside it.
     if (entry.kind === 'declined' || (entry.kind === 'acceptance' && entry.gate === 'check-only-unauthorized' && entry.answer === 'decline')) gaps.push(`${shown(entry.gate)}: declined "${shown(entry.answer)}"${entry.reason === undefined ? '' : ` (${shown(entry.reason)})`}${named}`);
     if (entry.kind === 'default-taken') gaps.push(`${shown(entry.gate)}: default taken, "${shown(entry.answer)}" (${shown(entry.via)})${named}`);
-    if (entry.gate === 'review-again' && entry.answer === 'skip') gaps.push('fix not re-reviewed');
     if (entry.gate === 'plan-unaccepted' && entry.answer === 'run on the draft' && entry.kind !== 'declined') gaps.push('plan run without being accepted');
-    if (entry.gate === 'checks-offer' && String(entry.answer).startsWith('skip') && isBoundAnswer(entry)) {
-      const keys = list(entries.find((print) => print.id === entry.instance)?.['values'] && (entries.find((print) => print.id === entry.instance)!['values'] as { key?: unknown }).key);
-      gaps.push(keys.length === 0 ? 'checks skipped — verification incomplete' : `checks skipped: ${keys.map(String).join(', ')} — verification incomplete`);
-    }
     // A preset answer (`--answer`) is an acceptance via prompt carrying its preanswer id; no human answered at the print. One line per answer: a line the answer already has says it was preset.
     if (entry.kind === 'acceptance' && entry.via === 'prompt' && entry.preanswer !== undefined) {
       if (gaps.length === first) gaps.push(`${shown(entry.gate)}: answered "${shown(entry.answer)}" by a preset answer from the start args, not by a human at the question`);
@@ -287,13 +286,10 @@ export function checkFacts(entries: readonly LedgerEntry[], current: (entry: Led
   return lines;
 }
 
-/** How the review ended: the first round's findings and what the ledger shows of the re-review; never a count of what was fixed. */
+/** How the review ended: the first round's findings and what the ledger shows of the re-review (a fix delivered after the newest review reads as one not run); never a count of what was fixed. */
 export function reviewFact(entries: readonly LedgerEntry[]): string | null {
   const recorded = [...newestReviews(entries).values()].filter((entry) => entry.stage === 'recorded' || entry.reviewerRan === true);
   const count = (n: number): string => `${n} finding${n === 1 ? '' : 's'}`;
-  const bound = entries.filter((entry) => (entry.kind === 'acceptance' || entry.kind === 'default-taken') && isBoundAnswer(entry));
-  const skip = (gate: string): LedgerEntry | undefined => bound.find((entry) => entry.gate === gate && (gate === 'review-again' ? entry.answer === 'skip' : String(entry.answer).startsWith('skip')));
-  const by = (entry: LedgerEntry): string => (entry.kind === 'default-taken' ? 'by default (headless)' : 'by you');
   // A review skipped by `--no-review` is listed by gapsOf, and a Review line alone would restate it.
   if (recorded.length === 0) return null;
   const first = Number(recorded[0]!.findings ?? 0);
@@ -304,10 +300,13 @@ export function reviewFact(entries: readonly LedgerEntry[]): string | null {
   const omitted = omissionsOf(last);
   // A failed review returned no result, so its 0 findings say nothing; a partial one is only as clean as what it covered.
   const partial = `partial: ${open}${omitted > 0 ? `, ${plural(omitted, 'omission')}` : ''}`;
-  const again = skip('review-again');
-  if (recorded.length === 1 && first === 0 && (again === undefined || !state.failed)) return state.failed ? 'review failed' : state.partial ? `no findings, review partial${omitted > 0 ? `: ${plural(omitted, 'omission')}` : ''}` : 'no findings';
+  if (recorded.length === 1 && first === 0) return state.failed ? 'review failed' : state.partial ? `no findings, review partial${omitted > 0 ? `: ${plural(omitted, 'omission')}` : ''}` : 'no findings';
   const firstText = reviewState(recorded[0]!).failed ? 'review failed' : count(first);
-  const outcome = again !== undefined ? `skipped ${by(again)}` : recorded.length === 1 ? 'not run' : state.failed ? 'failed' : state.partial ? partial : left === 0 ? 'clean' : `${left} open`;
+  // Findings below the fix threshold are listed by factsOf as not fixed; with no fix round there is no re-review to call not run.
+  // A fix sent by a red end check is not a review round: only a revise that carried findings opens one.
+  const fixed = entries.some((entry) => entry.kind === 'revise' && (entry['args'] as Record<string, unknown> | undefined)?.['Findings'] !== undefined);
+  if (recorded.length === 1 && !fixed) return `${firstText}, none sent to fix`;
+  const outcome = recorded.length === 1 ? 'not run' : state.failed ? 'failed' : state.partial ? partial : left === 0 ? 'clean' : `${left} open`;
   return `${firstText}, re-review ${outcome}`;
 }
 
@@ -322,7 +321,8 @@ export function factsOf(entries: readonly LedgerEntry[], current?: (entry: Ledge
   return [
     // The formatter line is a Checks line too, so an empty list is not "no check ran": count the runs.
     ...section('Checks', options.checks && !entries.some((entry) => entry.kind === 'check') ? ['no check ran', ...checks] : checks),
-    ...section('Review', review === null ? [] : [review]),
+    // The review step recorded the findings below the fix threshold (fixThreshold, default medium): the author's, not the fix step's.
+    ...section('Review', [...(review === null ? [] : [review]), ...list(entries.findLast((entry) => entry.kind === 'step' && Array.isArray(entry.notFixed))?.notFixed).map((line) => `not fixed, for the author: ${shown(line)}`)]),
     ...section('Not verified', gaps),
   ].join('\n');
 }

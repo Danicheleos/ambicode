@@ -15,7 +15,7 @@ const STEPS = ['investigate/fetch', 'task/tests', 'task/tests-work', 'task/chang
 export const ORDERS = 'export function total(amounts: number[]): number {\n  return amounts.reduce((a, b) => a + b);\n}\n';
 
 /** The shipped task route with its step texts and the real handlers, on `checkFixture`'s repository. */
-export async function taskFixture(options: { config?: string; pack?: string; askChecks?: boolean; redPhase?: boolean } = {}) {
+export async function taskFixture(options: { config?: string; pack?: string; redPhase?: boolean } = {}) {
   const step: Record<string, string> = {};
   for (const name of STEPS) step[`routes/${name}.md`] = await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8');
   const task = await readFile(path.join(REPO_ROOT, 'routes', 'task', 'task.yaml'), 'utf8');
@@ -44,9 +44,6 @@ export async function taskFixture(options: { config?: string; pack?: string; ask
     const print = (await fx.kinds(CHECK_TASK, 'gate')).findLast((entry) => entry['gate'] === gate);
     return next({ cause: 'gate-hook', answers: [{ gate, option, ...(print === undefined ? {} : { instance: print.id }) }] });
   };
-  // Most tests are about the review and the report, not the full-checks question (asked once change ends): it is skipped for them unless `askChecks` is on.
-  const skipChecks = async (message: StepMessage): Promise<StepMessage> =>
-    message.position === 'checks-offer' && options.askChecks !== true ? answer('checks-offer', 'skip — verification incomplete') : message;
   const hook = (gate: string, option: string): Promise<StepMessage> => answer(gate, option);
   const routeId = async (): Promise<string> => (await fx.kinds(CHECK_TASK, 'route')).at(-1)!.id;
   const append = async (fields: Record<string, unknown> & { kind: string }): Promise<LedgerEntry> =>
@@ -55,7 +52,7 @@ export async function taskFixture(options: { config?: string; pack?: string; ask
   /** What `check --only` leaves for the tail, then the tail itself. */
   const check = async (phase: 'red' | 'green', _summary: { ran: number; failed: number } | null, exit = 0): Promise<StepMessage> => {
     const entry = await append({ kind: 'check', key: 'app/unit', files: ['src/a.spec.ts'], exit, phase, output: '.ambicode/tasks/ord-7/checks/app-unit_0.log', bytes: 0, ms: 3 });
-    return skipChecks(await next({ cause: 'check', produced: [entry.id] }));
+    return next({ cause: 'check', produced: [entry.id] });
   };
   /** What `check` leaves at a delegated step: the check entry and no tail, so nothing advances. */
   const held = async (phase: 'red' | 'green', exit = 0): Promise<void> => {

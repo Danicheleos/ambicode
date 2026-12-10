@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { aggregate, budgeted, findingsOf, majority, markdown, matchFindings, matchPrompt, parseArray, parseVote, reportFindings, runDirs, runMetrics } from './review-regrade.mjs';
+import { aggregate, budgeted, findingsOf, majority, markdown, matchFindings,parseArray, parseVote, reportFindings, runDirs, runMetrics } from './review-regrade.mjs';
 import { validate } from './review-regrade-validate.mjs';
 import { PROBE_LABELS, labelledSet } from './review-regrade-labels.mjs';
 
@@ -133,16 +133,13 @@ describe('matchFindings', () => {
     const run = scripted(verdict([1, 'main'], [2, null, 'false']));
     const { matched, votes } = matchFindings({ diff: 'THE DIFF', issues, findings: ['f one', 'f two'], run, votes: 3 });
     assert.equal(run.prompts.length, 3);
-    assert.match(run.prompts[0], /THE DIFF[\s\S]*- main \[team-rule\] deep import[\s\S]*Declared to overlap with: main[\s\S]*1\. f one\n2\. f two/);
+    for (const part of ['THE DIFF', 'deep import', 'f one', 'f two']) assert.ok(run.prompts[0].includes(part), part);
     assert.equal(votes.length, 3);
     assert.deepEqual(matched.map((m) => [m.finding, m.issue, m.outside]), [['f one', ['main'], null], ['f two', [], 'false']]);
     assert.deepEqual(matchFindings({ diff: '', issues, findings: [], run, votes: 3 }), { matched: [], votes: [] });
     assert.equal(run.prompts.length, 3);
   });
 
-  it('a control has no known issues and the prompt says so', () => {
-    assert.match(matchPrompt({ diff: 'd', issues: [], findings: ['x'] }), /\(none: the change is sound\)/);
-  });
 });
 
 describe('metrics', () => {
@@ -165,11 +162,12 @@ describe('metrics', () => {
     assert.deepEqual(perCategory.find((c) => c.key === 'plugin/tests'), { key: 'plugin/tests', found: 1, total: 4, recall: 0.25 });
   });
 
-  it('the table names each regex and matcher disagreement', () => {
-    const runs = [{ arm: 'bare', case: 'c', n: 1, comparison: [{ id: 's1', regex: true, matcher: false }, { id: 'main', regex: true, matcher: true }], metrics: runMetrics(issues, []) }];
+  it('the table holds the matcher line, the per-case and per-category recall, and no regex comparison', () => {
+    const runs = [{ arm: 'bare', case: 'c', n: 1, metrics: runMetrics(issues, []) }];
     const text = markdown({ model: 'm', runs, summary: aggregate(runs), cost: { calls: 2, usd: 0.5 } });
-    assert.match(text, /1 disagreement/);
-    assert.match(text, /bare\/c-1 s1: regex found, matcher missed/);
+    assert.ok(text.includes('2 calls') && text.includes('$0.500'));
+    assert.ok(text.includes('| bare/c | 1 |'));
+    assert.doesNotMatch(text, /regex|disagreement/i);
   });
 });
 

@@ -20,32 +20,31 @@ It checks every file in `.ambicode/policies/drafts/` and requires each rule to
 carry `source.quote` (at least 20 characters, verbatim from the source) and
 `source.location`. A quote that is not found is `pack-quote-missing`.
 
-## `authority`: what the reviewer is allowed to conclude
+## `authority`: where the rule came from
 
-`authority` is a whole-pack field with three values, and it decides whether a
-rule can produce a finding on its own.
+`authority` is a whole-pack field with three values. It records provenance and
+groups the rules in the review brief (`Rules (team):`, `Rules (observed):`,
+`Rules (inherited):`); it does not change what the reviewer may conclude.
 
-| Value | Means | What the reviewer may do with it |
+| Value | Means | What the reviewer does with it |
 | --- | --- | --- |
-| `team` | An approved project requirement. | Report a deviation as a violation of policy, naming the rule. |
-| `observed` | Evidence of existing practice, possibly legacy. | Raise it as context or a question. **Never** as a violation on the strength of the label. |
-| `inherited` | Baseline guidance, which is what every built-in pack carries. | Same as `observed`: guidance, not an approved requirement. |
+| `team` | An approved project requirement. | Treats it as the project's standard. |
+| `observed` | Evidence of existing practice, possibly legacy. | The same: every rule in the brief is the project's standard whatever its label. |
+| `inherited` | Baseline guidance, which is what every built-in pack carries. | The same. |
+
+Whatever the label, the reviewer meets the rule's `Evidence:` bar (the brief
+prints one under each review rule) before it reports a deviation, and the
+finding cites the rule's id.
 
 The authority follows where the rule came from: a project document that states
 it is `team`; a convention inferred from the code is `observed`; a practice taken
 from the web or a built-in baseline is `inherited`.
 
-The practical consequence: labelling a convention `team` when it is really just
-how the code currently looks turns every legitimate alternative into a reported
-defect, and the finding will cite your pack as its authority. Labelling an
-actual requirement `observed` costs you enforcement — the reviewer will mention
-it and move on.
-
-So: `team` for what the team has decided and would reject a merge request over.
-`observed` for what you noticed in the code. When you are not sure, `observed`,
-and say in `source.location` where the observation came from. `authority` is
-cheap to change later; a review that wrongly called something a violation is
-not.
+The practical consequence: a rule that only describes how the code currently
+looks turns every legitimate alternative into a reported defect, under any
+label, so write such a rule with an `Evidence:` bar that names what the reviewer
+must point at. Label by provenance, and say in `source.location` where an
+`observed` rule came from.
 
 `inherited` is for a baseline you are adopting rather than authoring. A project
 pack you wrote yourself is `team` or `observed`.

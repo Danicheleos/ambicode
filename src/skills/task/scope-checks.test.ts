@@ -5,20 +5,22 @@ import path from 'node:path';
 import { taskFixture } from '#testing/fixtures/task-fixture';
 import { CHECK_CONFIG, COMMAND_PACK } from '#testing/fixtures/check-fixture';
 import { gapsOf } from '#modules/evidence/report/report';
+import { appendLedger } from '#platform/ledger/ledger';
 
 type Fixture = Awaited<ReturnType<typeof taskFixture>>;
 
 const PLAN = '.ambicode/tasks/ord-7/plan.md';
 const TWO = '---\nstatus: accepted\n---\n# Plan\n\n## Iteration 1\nAdd the guard.\n\n## Iteration 2\nSeed the reduce.\n';
 const TEXT = 'fix `total` for an empty list';
-const SKIP = 'skip — verification incomplete';
-const REPORT_GAP = 'report the gap';
+const TYPECHECK_SKIPPED = 'app/typecheck not run during the end checks: it covers the whole project and app has a key that runs by file';
 /** unit has both forms, typecheck only `all`: the shapes the end step must tell apart. e2e (propose) and lint (forbid) are left out of this fixture. */
 const CONFIG = CHECK_CONFIG.split('\n').filter((line) => !/^\s+(e2e|lint):/.test(line)).join('\n');
+/** typecheck is the project's only key, and it has no file form. */
+const WHOLE_ONLY = CONFIG.replace(/^(\s+)(unit|format):.*$/gm, '$1$2: null');
 const NO_CHECKS = CONFIG.replace(/^(\s+)(unit|typecheck|format):.*$/gm, '$1$2: null');
 const FAIL = 'FAIL src/orders.spec.ts\n  expected 0 received NaN\n';
 
-async function withTask(body: (t: Fixture) => Promise<void>, options: Parameters<typeof taskFixture>[0] = { config: CONFIG, askChecks: true }): Promise<void> {
+async function withTask(body: (t: Fixture) => Promise<void>, options: Parameters<typeof taskFixture>[0] = { config: CONFIG }): Promise<void> {
   const t = await taskFixture(options);
   try {
     await t.fx.repo.write(PLAN, TWO);
@@ -35,81 +37,100 @@ const gateNames = async (t: Fixture): Promise<unknown[]> => (await t.kinds('gate
 const green = (t: Fixture) => t.check('green', { ran: 1, failed: 0 });
 
 describe('task route: the end-of-run checks', { concurrency: 4 }, () => {
-  it('no named iteration: no check runs of its own; the full key is asked once, then after the one review each runnable key runs once, on the files the task changed', async () => {
+  it('no named iteration: no check runs of its own; after the one review each file-form key runs once on the files the task changed, and the whole-project key of that project is a Not verified line', async () => {
     await withTask(async (t) => {
       await t.start({ plan: PLAN, text: TEXT.replace(' iteration 1', '') });
       await t.edit();
-      assert.equal((await green(t)).position, 'checks-offer');
-      assert.equal((await t.hook('checks-offer', 'run')).position, 'review-agent');
+      assert.equal((await green(t)).position, 'review-agent', 'no checks question');
       assert.deepEqual(ran(t), [], 'the implementer ran no check of the route');
       assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'", 'tsc --noEmit'], 'unit by file on the changed file; typecheck has no file form, so its all form, once');
-      assert.deepEqual((await scopeRuns(t)).map((entry) => [entry['key'], entry['phase'], entry['exit']]).sort(), [['app/typecheck', 'green', 0], ['app/unit', 'green', 0]]);
-      assert.ok(!(await gateNames(t)).includes('check-only-unauthorized'), 'the answer to checks-offer is the consent for the all form');
-      assert.deepEqual(gapsOf(await t.ledger()).filter((gap) => /skipped|not run/.test(gap)), []);
-    });
-  });
-
-  it('a named iteration runs the file-scoped checks with no question; a key without a file form is offered by name, and skipping it names it in the gap', async () => {
-    const FILE_ONLY = CONFIG.replace(/^\s+typecheck:.*\n/m, '');
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: `${TEXT} iteration 2` });
-      await t.edit();
-      assert.equal((await green(t)).position, 'review-agent', 'no full key: no checks question at all');
-      assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
+      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"], 'unit by file on the changed file; typecheck has no file form and app has a file-form key');
+      assert.deepEqual((await scopeRuns(t)).map((entry) => [entry['key'], entry['phase'], entry['exit']]), [['app/unit', 'green', 0]]);
       assert.deepEqual(await gateNames(t), []);
-      assert.ok(!gapsOf(await t.ledger()).some((gap) => /checks skipped/.test(gap)));
-    }, { config: FILE_ONLY, askChecks: true });
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: `${TEXT} iteration 2` });
-      await t.edit();
-      const offer = await green(t);
-      assert.equal(offer.position, 'checks-offer');
-      assert.match(offer.text, /app\/typecheck/, 'the question names the full key it would run');
-      assert.doesNotMatch(offer.text, /app\/unit/);
-      assert.equal((await t.hook('checks-offer', SKIP)).position, 'review-agent');
-      assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"], 'the scoped key ran without being asked, the full key did not');
-      assert.ok(gapsOf(await t.ledger()).includes('checks skipped: app/typecheck — verification incomplete'), gapsOf(await t.ledger()).join('\n'));
+      assert.ok(gapsOf(await t.ledger()).includes(TYPECHECK_SKIPPED), gapsOf(await t.ledger()).join('\n'));
     });
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: `${TEXT} iteration 2` });
-      await t.edit();
-      await green(t);
-      assert.equal((await t.hook('checks-offer', 'run')).position, 'review-agent');
-      assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'", 'tsc --noEmit']);
-      assert.ok(!gapsOf(await t.ledger()).some((gap) => /checks skipped/.test(gap)));
-    });
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: `${TEXT} iteration 2` });
-      await t.edit();
-      await green(t);
-      assert.ok(!(await gateNames(t)).includes('checks-offer'), 'no runnable check: nothing to offer');
-    }, { config: NO_CHECKS, askChecks: true });
   });
 
-  it('headless starts no reviewer and waits for no one: the review gap derived from the route mode, the scoped checks run, the full key takes the checks-offer skip default', async () => {
-    const SKIPPED = 'checks skipped: app/typecheck — verification incomplete';
+  it('(a) named iterations end with no gate print: the checks run without a question on the first and the last iteration', async () => {
+    for (const iteration of [1, 2]) {
+      await withTask(async (t) => {
+        await t.start({ plan: PLAN, text: `${TEXT} iteration ${iteration}` });
+        await t.edit();
+        assert.equal((await green(t)).position, 'review-agent');
+        assert.equal((await t.review([])).position, 'complete');
+        assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
+        assert.deepEqual(await gateNames(t), []);
+        assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
+      });
+    }
+  });
+
+  it('(f) a whole-project key runs only at the end of the task, and only in a project with no file-form key; otherwise it is a Not verified line at the end and nothing before it', async () => {
+    // The end: the last iteration named, or no iteration named. A project with a file-form key never runs it.
+    for (const [text, runs, line] of [[`${TEXT} iteration 2`, true, false], [TEXT.replace(' iteration 1', ''), true, false], [`${TEXT} iteration 1`, false, true]] as const) {
+      await withTask(async (t) => {
+        await t.start({ plan: PLAN, text });
+        await t.edit();
+        await green(t);
+        assert.equal((await t.review([])).position, 'complete');
+        assert.deepEqual(ran(t), runs ? ['tsc --noEmit'] : [], text);
+        assert.equal(gapsOf(await t.ledger()).some((gap) => /^app\/typecheck not run/.test(gap)), line, gapsOf(await t.ledger()).join('\n'));
+      }, { config: WHOLE_ONLY });
+    }
+    for (const [text, line] of [[`${TEXT} iteration 2`, true], [TEXT.replace(' iteration 1', ''), true], [`${TEXT} iteration 1`, false]] as const) {
+      await withTask(async (t) => {
+        await t.start({ plan: PLAN, text });
+        await t.edit();
+        await green(t);
+        assert.equal((await t.review([])).position, 'complete');
+        assert.ok(!ran(t).includes('tsc --noEmit'), text);
+        assert.equal(gapsOf(await t.ledger()).includes(TYPECHECK_SKIPPED), line, `${text}: ${gapsOf(await t.ledger()).join('\n')}`);
+      });
+    }
+  });
+
+  it('a non-final named iteration lists its whole-project key under Not verified, as one that runs only after the last iteration', async () => {
     await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: TEXT.replace(' iteration 1', ''), headless: true });
+      await t.start({ plan: PLAN, text: `${TEXT} iteration 1` });
       await t.edit();
-      assert.equal((await green(t)).position, 'complete');
-      assert.deepEqual(await gateNames(t), ['checks-offer']);
-      assert.equal((await t.kinds('review')).length, 0);
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
-      assert.ok(gapsOf(await t.ledger()).includes(SKIPPED), gapsOf(await t.ledger()).join('\n'));
-      assert.equal(gapsOf(await t.ledger()).filter((gap) => /independent review.*not run.*headless/i.test(gap)).length, 1, 'a headless run states the review was not run');
-    });
+      await green(t);
+      await t.review([]);
+      assert.ok(gapsOf(await t.ledger()).includes('app/typecheck not run during the end checks: it covers the whole project and runs only after the last iteration'), gapsOf(await t.ledger()).join('\n'));
+    }, { config: WHOLE_ONLY });
+  });
+
+  it('a named iteration is the end when every other iteration of the plan is already done: the whole-project key runs on it', async () => {
+    await withTask(async (t) => {
+      await t.fx.runtime.fs.mkdirp(t.dir);
+      await appendLedger(t.fx.runtime.fs, t.dir, t.fx.runtime.clock.now(), { kind: 'step', route: 'done-2', step: 'start', actor: 'code', status: 'completed', cause: 'start', iteration: 2 });
+      await appendLedger(t.fx.runtime.fs, t.dir, t.fx.runtime.clock.now(), { kind: 'exit', route: 'done-2', reason: 'done' });
+      await t.start({ plan: PLAN, text: `${TEXT} iteration 1` });
+      await t.edit();
+      await green(t);
+      assert.equal((await t.review([])).position, 'complete');
+      assert.deepEqual(ran(t), ['tsc --noEmit']);
+    }, { config: WHOLE_ONLY });
+  });
+
+  it('headless starts no reviewer and waits for no one: the review gap derived from the route mode, the scoped checks run, the whole-project key is a Not verified line', async () => {
+    for (const text of [TEXT.replace(' iteration 1', ''), `${TEXT} iteration 2`]) {
+      await withTask(async (t) => {
+        await t.start({ plan: PLAN, text, headless: true });
+        await t.edit();
+        assert.equal((await green(t)).position, 'complete', 'no review step');
+        assert.deepEqual(await gateNames(t), []);
+        assert.equal((await t.kinds('review')).length, 0);
+        assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
+        assert.ok(gapsOf(await t.ledger()).includes(TYPECHECK_SKIPPED), gapsOf(await t.ledger()).join('\n'));
+        assert.equal(gapsOf(await t.ledger()).filter((gap) => /independent review.*not run.*headless/i.test(gap)).length, 1, 'a headless run states the review was not run');
+      });
+    }
     await withTask(async (t) => {
       await t.start({ plan: PLAN, text: `${TEXT} iteration 2`, headless: true });
       await t.edit();
-      assert.equal((await green(t)).position, 'complete', 'a named iteration in a headless run starts no review');
-      assert.deepEqual(await gateNames(t), ['checks-offer']);
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"], 'the full key is never run unasked');
-      assert.ok(gapsOf(await t.ledger()).includes(SKIPPED), gapsOf(await t.ledger()).join('\n'));
-    });
+      await green(t);
+      assert.deepEqual(ran(t), ['tsc --noEmit'], 'headless follows the same end rule: the project has no file-form key');
+    }, { config: WHOLE_ONLY });
   });
 
   it('with no runnable check the end step does nothing, and the report adds no check gap line for it', async () => {
@@ -119,10 +140,10 @@ describe('task route: the end-of-run checks', { concurrency: 4 }, () => {
       assert.equal((await t.next({ cause: 'route-next' })).position, 'complete');
       assert.deepEqual(ran(t), []);
       assert.deepEqual(gapsOf(await t.ledger()), ['the tests step was skipped: no test key can run (none is marked `tests: true`, or the policy refuses it)','The independent review was not run: the run was headless']);
-    }, { config: NO_CHECKS, askChecks: true });
+    }, { config: NO_CHECKS });
   });
 
-  it('a red end check goes back to the implementer once on its own, with the output; only the red key runs again; a still-red key is asked about and headless takes the default', async () => {
+  it('a red end check goes back to the implementer once on its own, with the output; only the red key runs again; a still-red key asks nothing: the route ends done and the key stays in Not verified', async () => {
     await withTask(async (t) => {
       t.runner.outFor = (command) => (command.startsWith('jest') ? { exitCode: 1, stdout: FAIL } : null);
       await t.start({ text: TEXT.replace(' iteration 1', ''), headless: true });
@@ -139,9 +160,9 @@ describe('task route: the end-of-run checks', { concurrency: 4 }, () => {
       assert.equal(red['bytes'], Buffer.byteLength(saved));
       assert.doesNotMatch(work, /app\/typecheck/, 'a green key is not part of the fix');
       const after = await green(t);
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'", "jest 'src/orders.ts'"], 'the second run is the red key alone; the full key was skipped by default');
-      assert.deepEqual(await gateNames(t), ['checks-offer', 'checks-again'], 'a second round is a question; headless takes the default without asking');
-      assert.equal((await t.kinds('default-taken')).findLast((entry) => entry['gate'] === 'checks-again')?.['answer'], REPORT_GAP);
+      assert.deepEqual(ran(t), ["jest 'src/orders.ts'", "jest 'src/orders.ts'"], 'the second run is the red key alone');
+      assert.equal(after.position, 'complete', 'a second red run raises nothing');
+      assert.deepEqual(await gateNames(t), []);
       assert.ok(gapsOf(await t.ledger()).some((gap) => /^app\/unit failed during the end checks and no later run passed on these files \(last run: exit 1; \d+ bytes of output in \.ambicode\/tasks\/ord-7\/checks\/app-unit_\d+\.log\)$/.test(gap)), gapsOf(await t.ledger()).join('\n'));
       assert.doesNotMatch(after.text, /^$/);
     });
@@ -178,34 +199,19 @@ describe('task route: the end-of-run checks', { concurrency: 4 }, () => {
     });
   });
 
-  it('a second red round needs the user: fix goes back to the implementer, report the gap goes on to the report with the red key as a gap', async () => {
-    const toSecondRound = async (t: Fixture) => {
+  it('(c) the end check red twice: no gate, the route ends done, and the red key stays in Not verified', async () => {
+    await withTask(async (t) => {
       t.runner.outFor = (command) => (command.startsWith('jest') ? { exitCode: 1, stdout: FAIL } : null);
       await t.start({ plan: PLAN, text: `${TEXT} iteration 2` });
       await t.edit();
       await green(t);
-      assert.equal((await t.hook('checks-offer', 'run')).position, 'review-agent');
       assert.equal((await t.review([])).position, 'fix');
-      return green(t);
-    };
-    await withTask(async (t) => {
-      const asked = await toSecondRound(t);
-      assert.equal(asked.position, 'scope-checks');
-      assert.deepEqual(await gateNames(t), ['checks-offer', 'checks-again']);
-      t.runner.outFor = null;
-      t.runner.out = { exitCode: 0, stdout: '' };
-      assert.equal((await t.hook('checks-again', 'fix')).position, 'fix', 'the user chose another round');
-      assert.equal((await green(t)).position, 'report-step', 'the fix changed the code after the review: review-again is asked');
-      assert.equal((await t.hook('review-again', 'skip')).position, 'complete');
-      assert.deepEqual(ran(t).filter((call) => call.startsWith('jest')), ["jest 'src/orders.ts'", "jest 'src/orders.ts'", "jest 'src/orders.ts'"]);
-      assert.ok(!gapsOf(await t.ledger()).some((gap) => /^app\/unit/.test(gap)), 'a later green pass of the key closes the gap');
-    });
-    await withTask(async (t) => {
-      await toSecondRound(t);
-      await t.hook('checks-again', REPORT_GAP);
-      await t.hook('review-again', 'skip');
+      const after = await green(t);
+      assert.deepEqual(ran(t).filter((call) => call.startsWith('jest')), ["jest 'src/orders.ts'", "jest 'src/orders.ts'"], 'one fix round, the red key alone again');
+      assert.equal(after.position, 'complete', 'a second red run raises nothing');
+      assert.deepEqual(await gateNames(t), []);
       assert.ok(gapsOf(await t.ledger()).some((gap) => /^app\/unit failed during the end checks .*\(last run: exit 1; /.test(gap)), 'never reported as clean');
-      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'blocked');
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
     });
   });
 
@@ -238,7 +244,7 @@ describe('task route: a propose key and a full key need the human\'s answer (F13
       assert.ok((await gateNames(t)).includes(GATE));
       assert.equal((await t.hook(GATE, 'approve')).position, 'complete');
       assert.deepEqual(pw(t), ["pw 'src/orders.ts'"]);
-    }, { config: PROPOSE, askChecks: true });
+    }, { config: PROPOSE });
   });
 
   it('interactive, declined: the propose key never runs and the others do', async () => {
@@ -250,7 +256,7 @@ describe('task route: a propose key and a full key need the human\'s answer (F13
       assert.equal((await t.hook(GATE, 'decline')).position, 'complete');
       assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
       assert.ok(gapsOf(await t.ledger()).includes(`${GATE}: declined "decline" for app/e2e on src/orders.ts`), gapsOf(await t.ledger()).join('\n'));
-    }, { config: PROPOSE, askChecks: true });
+    }, { config: PROPOSE });
   });
 
   it('headless: the propose key is not run, the gate takes its decline default, and the report lists it under Not verified', async () => {
@@ -263,11 +269,11 @@ describe('task route: a propose key and a full key need the human\'s answer (F13
       assert.deepEqual(taken.map((entry) => [entry['answer'], entry['via']]), [['decline', 'headless']]);
       assert.ok(gapsOf(await t.ledger()).some((gap) => gap.startsWith(`${GATE}: default taken, "decline"`)), gapsOf(await t.ledger()).join('\n'));
       assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
-    }, { config: PROPOSE, askChecks: true });
+    }, { config: PROPOSE });
   });
 
   describe('two propose keys, each asked on its own print', () => {
-    const TWO_PROPOSE ={ config: PROPOSE, pack: COMMAND_PACK.replace('{ command: unit, action: run, reason: "unit" }', '{ command: unit, action: propose, reason: "unit" }'), askChecks: true };
+    const TWO_PROPOSE ={ config: PROPOSE, pack: COMMAND_PACK.replace('{ command: unit, action: run, reason: "unit" }', '{ command: unit, action: propose, reason: "unit" }') };
     const prints = async (t: Fixture) => (await t.kinds('gate')).filter((entry) => entry['gate'] === GATE);
     // The implementer's `check` raises one print per key; the end step then judges both keys, so each answer must count for its own key only.
     it('interactive: each key is asked on its own print, and the second answer does not take the first key back; the route goes on with two prints', async () => {
@@ -304,24 +310,38 @@ describe('task route: a propose key and a full key need the human\'s answer (F13
       }, TWO_PROPOSE);
     });
 
-    it('the end step raises one print per key: its own key and only its own files, and an all-form key says the whole project (review M3)', async () => {
-      const ALL_FORM = { config: CHECK_CONFIG.split('\n').filter((line) => !/^\s+lint:/.test(line)).join('\n'), pack: COMMAND_PACK.replace('  - { command: lint,', '  - { command: typecheck, action: propose, reason: "tc" }\n  - { command: lint,'), askChecks: true };
+    it('the end step raises one print per key: its own key and only its own files', async () => {
       await withTask(async (t) => {
-        await t.start({ plan: PLAN, text: UNNAMED });
+        await t.start({ plan: PLAN, text: TEXT.replace(' iteration 1', '') });
         await t.edit();
-        assert.equal((await green(t)).position, 'checks-offer');
-        assert.equal((await t.hook('checks-offer', 'run')).position, 'review-agent');
+        assert.equal((await green(t)).position, 'review-agent');
         const first = await t.review([]);
         assert.equal(first.position, 'scope-checks');
+        assert.equal((await prints(t)).length, 1);
         assert.deepEqual((await prints(t)).map((entry) => entry['values']), [{ key: ['app/e2e'], files: ['src/orders.ts'] }]);
         assert.match(first.text, /Run app\/e2e on src\/orders\.ts\?/);
         const second = await t.hook(GATE, 'approve');
         assert.equal(second.position, 'scope-checks');
-        assert.deepEqual((await prints(t)).map((entry) => entry['values']).at(-1), { key: ['app/typecheck'], files: [] });
-        assert.match(second.text, /Run app\/typecheck on the whole project\?/);
+        assert.deepEqual((await prints(t)).map((entry) => entry['values']).at(-1), { key: ['app/unit'], files: ['src/orders.ts'] });
         assert.equal((await t.hook(GATE, 'approve')).position, 'complete');
         assert.equal((await prints(t)).length, 2);
-        assert.deepEqual(ran(t), ["jest 'src/orders.ts'", "pw 'src/orders.ts'", 'tsc --noEmit'], 'each key once');
+        assert.deepEqual(ran(t), ["jest 'src/orders.ts'", "pw 'src/orders.ts'"], 'each key once');
+      }, TWO_PROPOSE);
+    });
+
+    it('a whole-project propose key of a project with no file-form key is asked on the whole project, at the end, and runs once on approve', async () => {
+      const ALL_FORM = { config: WHOLE_ONLY, pack: COMMAND_PACK.replace('  - { command: lint,', '  - { command: typecheck, action: propose, reason: "tc" }\n  - { command: lint,') };
+      await withTask(async (t) => {
+        await t.start({ plan: PLAN, text: UNNAMED });
+        await t.edit();
+        assert.equal((await green(t)).position, 'review-agent');
+        const first = await t.review([]);
+        assert.equal(first.position, 'scope-checks');
+        assert.deepEqual((await prints(t)).map((entry) => entry['values']), [{ key: ['app/typecheck'], files: [] }]);
+        assert.match(first.text, /Run app\/typecheck on the whole project\?/);
+        assert.equal((await t.hook(GATE, 'approve')).position, 'complete');
+        assert.equal((await prints(t)).length, 1);
+        assert.deepEqual(ran(t), ['tsc --noEmit'], 'once');
       }, ALL_FORM);
     });
 
@@ -336,40 +356,6 @@ describe('task route: a propose key and a full key need the human\'s answer (F13
         const gaps = gapsOf(await t.ledger()).filter((gap) => gap.startsWith(GATE));
         assert.deepEqual(gaps, [`${GATE}: default taken, "decline" (headless) for app/e2e on src/orders.ts`, `${GATE}: default taken, "decline" (headless) for app/unit on src/orders.ts`]);
       }, TWO_PROPOSE);
-    });
-  });
-
-  it('a key with no file form is asked once by checks-offer before it runs, with no named iteration too; skipping names it in the gap', async () => {
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: UNNAMED });
-      await t.edit();
-      const offer = await green(t);
-      assert.equal(offer.position, 'checks-offer');
-      assert.match(offer.text, /app\/typecheck/);
-      assert.deepEqual(ran(t), [], 'nothing ran before the answer');
-      assert.equal((await t.hook('checks-offer', 'run')).position, 'review-agent');
-      assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'", 'tsc --noEmit']);
-      assert.deepEqual((await gateNames(t)).filter((gate) => gate === 'checks-offer'), ['checks-offer'], 'asked once');
-    });
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: UNNAMED });
-      await t.edit();
-      await green(t);
-      await t.hook('checks-offer', SKIP);
-      assert.equal((await t.review([])).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
-      assert.ok(gapsOf(await t.ledger()).includes('checks skipped: app/typecheck — verification incomplete'), gapsOf(await t.ledger()).join('\n'));
-    });
-  });
-
-  it('headless: a key with no file form is never run unasked; the checks-offer default skips it and the report says so', async () => {
-    await withTask(async (t) => {
-      await t.start({ plan: PLAN, text: UNNAMED, headless: true });
-      await t.edit();
-      assert.equal((await green(t)).position, 'complete');
-      assert.deepEqual(ran(t), ["jest 'src/orders.ts'"]);
-      assert.ok(gapsOf(await t.ledger()).includes('checks skipped: app/typecheck — verification incomplete'), gapsOf(await t.ledger()).join('\n'));
     });
   });
 });

@@ -41,10 +41,12 @@ async function shipped(options: { requirements?: string[]; headless?: boolean; s
   await fx.repo.write('src/a.ts', 'export const a = 1;\n');
   await fx.repo.commitAll('a');
   await fx.repo.write('src/a.ts', 'export const a = 2;\n');
-  await fx.engine.start({
+  const launched = await fx.engine.start({
     skill: 'review', text: 'review it', requirements: options.requirements ?? TWO_URLS, task: TASK, cwd: fx.repo.root, session: SESSION_A, channel: 'hook',
     scratchpadDir: fx.scratchpad, ...(options.headless === true ? { headless: true } : {}),
   });
+  // The hook launch stops before the deferred `brief`; the model's `route next` runs it.
+  if (launched.position === 'brief') await fx.engine.advance({ task: TASK, cause: 'route-next', scratchpadDir: fx.scratchpad });
   const dir = await resolveTaskDir(fx.runtime, TASK);
   const args = ((await fx.kinds(TASK, 'route'))[0]!['args']) as RouteArgs;
   const under = <T>(body: (deps: Omit<CaptureDeps, 'asked'> & { fx: RouteFixture }) => Promise<T>): Promise<T> =>

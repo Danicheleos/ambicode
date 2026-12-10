@@ -12,6 +12,7 @@ import { withLedgerLock } from '#platform/ledger/ledger-lock';
 import { taskDirFor } from '#modules/evidence/task/task-dir';
 import { answerGates } from './gate-answer.ts';
 import { implementerReturned, launchRoute, reinjectRoute } from './prompt-launch.ts';
+import { isReviewer, reviewerSendBack } from './reviewer-send-back.ts';
 import { loadConfig } from '#modules/config/load';
 import { dropIgnoredGlobResults, type GlobResponse } from '#modules/search/glob-ignored';
 import { readSessionContract } from '#modules/policy/packs/shared-contract';
@@ -37,8 +38,7 @@ const loadFor = (deps: HookDeps, found: SessionRepository): Promise<RouteHookDep
 const stateDir = (runtime: Runtime, input: HookInput): string => hookStateBaseDir(runtime.fs, input.session_id, input.scratchpad_dir);
 
 /**
- * Never throws: any failure is a no-op, because a hook is advisory and must never block or alter the tool call that
- * already happened. The reason goes to stderr, and into the ledger of the session's live route, so a no-op leaves a trace.
+ * Never throws: any failure is a no-op, and only `Stop` and the reviewer's `SubagentStop` ever answer a block. The reason goes to stderr, and into the ledger of the session's live route, so a no-op leaves a trace.
  */
 export async function runHook(runtime: Runtime, rawStdin: string, injected?: HookDeps): Promise<unknown> {
   const deps = injected ?? defaultHookDeps(runtime);
@@ -80,6 +80,11 @@ export async function runHook(runtime: Runtime, rawStdin: string, injected?: Hoo
         return (await (await loadFor(deps, found)).engine.stopHook(input, found)) ?? EMPTY_HOOK_OUTPUT;
       }
       case 'SubagentStop': {
+        // A reviewer sent back keeps running, so it is still the background agent the marker names.
+        if (isReviewer(input.agent_type)) {
+          const sent = await reviewerSendBack(runtime, input, await repositoryOf(runtime, input));
+          if (sent !== null) return sent;
+        }
         if (input.agent_id !== undefined) await clearBackgroundAgent(runtime.fs, input.session_id, input.agent_id);
         if (isTaskWorker(input.agent_type)) {
           const found = await repositoryOf(runtime, input);

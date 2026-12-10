@@ -64,6 +64,10 @@ author follows. The mechanism it describes is in `evals/scripts/cases.mjs`, `rea
   right by the ticket, and rewrite the rubric before trusting it again. Record the decision in LOG with the stamps.
 - Fail-closed: a judge error counts as fail. A case whose score rests on one llm vote therefore needs a second,
   independent grader on the same requirement (a `diff` fact), or its spread will swamp the arm difference.
+- 2026-11-24: the review cases' `found-<id>` regexes (location and anchor patterns) and `main-nature`/`nature-<id>` are
+  replaced by one llm judge per truth item (`FOUND`, `review-cases.mjs`), focused on the structured `answer.json`
+  (bare: the final message); the 2026-11-24 baseline had `found-s3` missing a report that says "double-charging".
+- 2026-11-24: review-ts-boundary `fine` no longer calls the test import sound: the team rule in the brief forbids importing domain/ past the index (fixtures/policies/ts-service-lendbox.yaml:10-12; round-1 runs 2026-11-24T10-31-08-448Z flagged it).
 
 ## 5. Cases: fixed sets, no fitting
 

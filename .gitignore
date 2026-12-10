@@ -53,6 +53,8 @@ gym/planing/new-architecture/cutting-down
 /evals/bare/suite-real/
 /evals/cases/suite-investigate/
 /evals/bare/suite-investigate/
+/evals/cases/suite-review/
+/evals/bare/suite-review/
 /evals/cases/task-chain/
 /evals/bare/task-chain/
 .plugin-master

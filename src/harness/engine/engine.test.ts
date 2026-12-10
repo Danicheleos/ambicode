@@ -389,3 +389,56 @@ describe('engine: a session\'s guard markers go with the route that set them', (
     }
   });
 });
+
+describe('engine: a deferred code step is run by the model\'s route next, not by the hook launch', () => {
+  const ROUTE = `${HEAD('two')}  - { id: quick, actor: code, run: [t.quick] }
+  - { id: slow, actor: code, defer: true, run: [t.slow] }
+  - { id: read, actor: model, instruction: "Read the code." }
+`;
+  async function two() {
+    const ran: string[] = [];
+    const fx = await routeFixture({
+      routes: { two: ROUTE },
+      handlers: { 't.quick': async () => { ran.push('quick'); return { state: 'ok', payload: null }; }, 't.slow': async () => { ran.push('slow'); return { state: 'ok', payload: 'slow text' }; } },
+    });
+    const start = (channel: 'hook' | 'cli') => fx.engine.start({ skill: 'two', text: 'x', requirements: [], task: 'cart', cwd: fx.repo.root, session: A, channel, scratchpadDir: fx.scratchpad });
+    return { fx, ran, start };
+  }
+
+  it('a hook start stops before the deferred step and the message names route next with the task', async () => {
+    const { fx, ran, start } = await two();
+    try {
+      const first = await start('hook');
+      assert.deepEqual(ran, ['quick']);
+      assert.equal(first.position, 'slow');
+      const text = await readFile(first.file!, 'utf8');
+      assert.match(text, /Then: .*ambicode\.mjs.* route next --task cart/);
+      assert.deepEqual(stepRows(await fx.ledger('cart')), ['quick:completed']);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('route next on the cli channel then runs the deferred step in the same route and reaches the model step', async () => {
+    const { fx, ran, start } = await two();
+    try {
+      await start('hook');
+      const second = await fx.engine.advance({ task: 'cart', cause: 'route-next', scratchpadDir: fx.scratchpad });
+      assert.deepEqual(ran, ['quick', 'slow']);
+      assert.equal(second.position, 'read');
+      assert.equal((await fx.kinds('cart', 'route')).length, 1);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
+  it('a cli start runs both code steps', async () => {
+    const { fx, ran, start } = await two();
+    try {
+      assert.equal((await start('cli')).position, 'read');
+      assert.deepEqual(ran, ['quick', 'slow']);
+    } finally {
+      await fx.dispose();
+    }
+  });
+});

@@ -20,7 +20,7 @@ function onDisk(tree) {
       // downstream/ is rendered from NDA assets by downstream-cases.mjs, gitignored, and absent on most machines (it made this test fail locally once the cases existed). The map bench inputs live in bench/, outside evals/.
       // cases/init has no generator since d7ab5349; its five cases are kept on disk as live cases and are not rendered.
       if (child === 'cases/init') continue;
-      if (name === 'results' || name === 'downstream' || name === 'task-real' || name === 'suite-real' || name === 'suite-investigate' || name === 'task-chain' || name.startsWith('.')) continue;
+      if (name === 'results' || name === 'downstream' || name === 'task-real' || name === 'suite-real' || name === 'suite-investigate' || name === 'suite-review' ||name === 'task-chain' || name.startsWith('.')) continue;
       if (statSync(path.join(EVALS, child)).isDirectory()) walk(child);
       else out.push(child);
     }

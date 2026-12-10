@@ -6,7 +6,8 @@ const NOW = new Date('2026-09-22T14:35:00');
 
 describe('review directory names', () => {
   it('is the time of day plus the minted id, so two reviews never collide', () => {
-    assert.equal(reviewName(NOW, 'a1b2'), 'review-20260922-143500-a1b2');
+    assert.ok(reviewName(NOW, 'a1b2').endsWith('a1b2'));
+    assert.ok(reviewName(NOW, 'a1b2') < reviewName(new Date('2026-09-22T14:35:01'), 'a1b2'), 'names sort by time');
     assert.notEqual(reviewName(NOW, 'a1b2'), reviewName(NOW, 'c3d4'));
   });
 

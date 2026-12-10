@@ -47,6 +47,21 @@ describe('03-P policy stage', () => {
     }
   });
 
+  it('a review rule carries its check explanation as an Evidence line under the instruction; the rule id stays as printed and other activities print none', async () => {
+    const fx = await styleRepo(1);
+    try {
+      const at = (activity: 'review' | 'task') => policyStage({ runtime: fx.runtime, project: fx.project, activity, paths: ['src/a.ts'], stage: 'before-work' });
+      const review = await at('review');
+      assert.match(review.text, /^team\/style-0: Style rule 0\.\nEvidence: Judged from the diff\.$/m);
+      assert.match(review.text, /^team\/no-secrets: Never log a token\.\nEvidence: Judged from the diff\.$/m);
+      assert.ok(review.entry.ids.includes('team/style-0'));
+      assert.equal(review.entry.ids.length, review.entry.rules, 'an Evidence line is not a rule');
+      assert.doesNotMatch((await at('task')).text, /Evidence:/);
+    } finally {
+      await fx.temp.dispose();
+    }
+  });
+
   it('a plan stage carries only plan rules and a task stage only task rules, each smaller than the all-rules review stage', async () => {
     const fixture = await repo();
     const { temp, runtime } = fixture;

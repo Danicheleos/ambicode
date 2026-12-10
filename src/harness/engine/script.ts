@@ -22,7 +22,7 @@ interface ScriptOutput {
 
 /**
  * `run: script(<name>)` (C7): the step is `skills/<skill>/scripts/<name>.mjs`, a plain ESM file with no
- * imports from src/. It gets the step input as JSON on stdin (with `testPatterns`, the sources of the test-path regular expressions, so a script judges a test file as the review does, `autoLoadedPatterns`, the same for the files Claude Code loads itself, `planFences`, the task plan's fenced code ranges as character offsets (empty without a plan), and `bound`, the task ledger's latest bound answer per gate) and answers with JSON on stdout:
+ * imports from src/. It gets the step input as JSON on stdin (with `testPatterns`, the sources of the test-path regular expressions, so a script judges a test file as the review does, `autoLoadedPatterns`, the same for the files Claude Code loads itself, `planFences`, the task plan's fenced code ranges as character offsets (empty without a plan), `bound`, and the task ledger's latest bound answer per gate) and answers with JSON on stdout:
  * `payload` (the step text), `record` (fields merged into the step's completion entry), `entries`
  * (ledger entries to append, each with a `kind`), or `failed` / `raise` with the handler's own shapes. Entries are appended before a `failed`, so a failing check still leaves its record.
  * The script never writes the ledger itself; a script that must write outside the ledger is a CLI command.

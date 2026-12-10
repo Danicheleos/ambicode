@@ -69,7 +69,6 @@ describe('a route that ends with a gate printed lists it unanswered (A5)', () =>
       const [print] = await prints(t);
       await t.held('green');
       await t.next();
-      await t.hook('review-again', 'skip');
       await t.fx.engine.stop('ord-7', 'blocked')
       const answered = [...(await t.kinds('default-taken')), ...(await t.kinds('acceptance')), ...(await t.kinds('declined'))].filter((entry) => entry['instance'] === print!.id);
       assert.deepEqual(answered, []);
@@ -93,7 +92,6 @@ describe('a propose format key and a fix round (B1)', () => {
       assert.equal((await t.review([finding({ id: 'F1' })])).position, 'fix');
       await t.held('green');
       await t.next();
-      await t.hook('review-again', 'skip');
       assert.deepEqual((await t.kinds('format')).map((entry) => entry['outcome']), ['formatted', 'formatted']);
       assert.equal((await prints(t)).length, 1, 'no second question');
     } finally {

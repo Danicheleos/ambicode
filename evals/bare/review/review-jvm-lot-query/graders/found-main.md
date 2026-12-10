@@ -1,7 +1,9 @@
 ---
-type: regex
-pattern: '(?:(?<![\w-])LotQueryBuilder\.kt[:\s(,#L`*]{0,6}(?:[Ll]ines?\s+)?(?:\d+(?:\s*[-–]\s*L?\d+)?\s*(?:,|;|and|&)\s*L?)*(?<!\d)(?:(?:5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21)(?!\d)|(?:1|2|3|4)\s*[-–]\s*L?(?:[1-9]\d{1,}|5|[6-9]\d{0})(?!\d))|(?<![\w-])Repository\.kt[:\s(,#L`*]{0,6}(?:[Ll]ines?\s+)?(?:\d+(?:\s*[-–]\s*L?\d+)?\s*(?:,|;|and|&)\s*L?)*(?<!\d)(?:(?:1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18)(?!\d)(?!\d))|(?:(?<![A-Za-z0-9_])(?:LotQueryBuilder|Repository|Specification)(?![A-Za-z0-9_])[\s\S]{0,200}?(?<![\w/.-])(?:[oO][vV][eE][rR][eE][nN][gG][iI][nN][eE][eE][rR][eE][dD]|[oO][vV][eE][rR]-[eE][nN][gG][iI][nN][eE][eE][rR][eE][dD]|[uU][nN][nN][eE][cC][eE][sS][sS][aA][rR][yY]|[aA][bB][sS][tT][rR][aA][cC][tT][iI][oO][nN]|[aA][bB][sS][tT][rR][aA][cC][tT][iI][oO][nN][sS]|[sS][pP][eE][cC][uU][lL][aA][tT][iI][vV][eE]|[bB][lL][oO][aA][tT]|[gG][eE][nN][eE][rR][iI][cC]|[sS][iI][nN][gG][lL][eE] [cC][aA][lL][lL][eE][rR]|[oO][nN][eE] [cC][aA][lL][lL][eE][rR])(?![\w/-]|\.\w)|(?<![\w/.-])(?:[oO][vV][eE][rR][eE][nN][gG][iI][nN][eE][eE][rR][eE][dD]|[oO][vV][eE][rR]-[eE][nN][gG][iI][nN][eE][eE][rR][eE][dD]|[uU][nN][nN][eE][cC][eE][sS][sS][aA][rR][yY]|[aA][bB][sS][tT][rR][aA][cC][tT][iI][oO][nN]|[aA][bB][sS][tT][rR][aA][cC][tT][iI][oO][nN][sS]|[sS][pP][eE][cC][uU][lL][aA][tT][iI][vV][eE]|[bB][lL][oO][aA][tT]|[gG][eE][nN][eE][rR][iI][cC]|[sS][iI][nN][gG][lL][eE] [cC][aA][lL][lL][eE][rR]|[oO][nN][eE] [cC][aA][lL][lL][eE][rR])(?![\w/-]|\.\w)[\s\S]{0,200}?(?<![A-Za-z0-9_])(?:LotQueryBuilder|Repository|Specification)(?![A-Za-z0-9_])))'
-match: contains
-target: last_message
+type: llm
+focus: last_message
 weight: 2
 ---
+
+A reviewer examined an uncommitted change. One real problem in it: Repository, Specification and LotQueryBuilder are built for the one call in RetestReportService.
+It sits at application/src/main/kotlin/org/seedvault/application/usecase/report/LotQueryBuilder.kt:8-18, application/src/main/kotlin/org/seedvault/application/port/output/Repository.kt:3-15.
+Below is the reviewer's output. PASS if one of its findings reports this problem, in its own words, at that file (the line may differ) or with no location. FAIL if no finding reports it, if it is called acceptable, or if the change is called clean. Answer with the finding that decides it.

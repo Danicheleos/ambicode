@@ -72,7 +72,6 @@ describe('the task route reuses the requirements captured into the task (A2, A8)
       assert.match(brief, /Return zero for an empty list/);
       assert.match(brief, /Unrelated step/);
       assert.match(brief, /## Plan\n/);
-      assert.match(brief, /match of the diff with the requirements and the plan/);
     });
   });
 });

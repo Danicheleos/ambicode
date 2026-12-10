@@ -51,7 +51,10 @@ export async function renderSummary(task: string, entries: readonly LedgerEntry[
     return print === undefined ? [] : [`${text(print['question']).replace(/\[ambicode gate [^\]]*\]/, '').trim().split('\n')[0]} → ${text(entry['answer'])}`];
   }));
 
-  const gaps = [...rows.map(([, chain]) => chain), ...others].flatMap((chain) => gapsOf(chain.entries, current));
+  // A review folder holds one review per route: only the newest review route's review stands, an earlier route's pending one is no gap of the folder.
+  const newestReview = entries.findLast((entry) => entry.kind === 'review' && chains.some((chain) => chain.head.id === entry['route'] && chain.head['skill'] === 'review'))?.['route'];
+  const standing = (entry: LedgerEntry): boolean => current(entry) && !(entry.kind === 'review' && entry['route'] !== newestReview && chains.some((chain) => chain.head.id === entry['route'] && chain.head['skill'] === 'review'));
+  const gaps = [...rows.map(([, chain]) => chain), ...others].flatMap((chain) => gapsOf(chain.entries, standing));
   const unformatted = entries.some((entry) => entry.kind === 'format' && entry['outcome'] === 'unconfigured');
   const inits = entries.filter((entry) => entry.kind === 'init');
 

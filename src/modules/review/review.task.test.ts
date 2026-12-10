@@ -31,7 +31,7 @@ async function toRun(t: Fixture, before: () => Promise<void> = async () => {}): 
 }
 
 /** The review the route pinned itself, as the model's brief and the report read it. */
-const pinned = async (t: Fixture): Promise<{ omissions: { text: string }[]; changedFiles: { newPath?: string; oldPath?: string }[] }> =>
+const pinned = async (t: Fixture): Promise<{ omissions: { kind: string; text: string }[]; changedFiles: { newPath?: string; oldPath?: string }[] }> =>
   JSON.parse(await readFile(path.join(t.fx.repo.root, String((await t.kinds('review')).at(-1)!['result'])), 'utf8'));
 
 describe('review baseline scope (07-B): the task route pin, and the plain command', () => {
@@ -39,7 +39,7 @@ describe('review baseline scope (07-B): the task route pin, and the plain comman
     await withTask(async (t) => {
       await toRun(t, () => t.fx.repo.write('src/pre.ts', 'export const pre = 1;\n'));
       const out = await pinned(t);
-      assert.ok(out.omissions.some((omission) => omission.text === 'not covered: pre-existing changes: src/pre.ts'), JSON.stringify(out.omissions));
+      assert.ok(out.omissions.some((omission) => omission.kind === 'attention' && omission.text.includes('src/pre.ts')), JSON.stringify(out.omissions));
       assert.ok(out.changedFiles.some((file) => file.newPath === 'src/orders.ts'));
       assert.ok(!out.changedFiles.some((file) => file.newPath === 'src/pre.ts' || file.oldPath === 'src/pre.ts'));
     });
@@ -48,12 +48,12 @@ describe('review baseline scope (07-B): the task route pin, and the plain comman
   it('07-B3: all 15 pre-existing paths are listed', async () => {
     await withTask(async (t) => {
       await toRun(t, async () => { for (let i = 0; i < 15; i += 1) await t.fx.repo.write(`src/p${String(i).padStart(2, '0')}.ts`, 'x\n'); });
-      const line = (await pinned(t)).omissions.find((entry) => entry.text.startsWith('not covered: pre-existing changes:'))?.text ?? '';
+      const line = (await pinned(t)).omissions.find((entry) => entry.kind === 'attention' && entry.text.includes('p00.ts'))?.text ?? '';
       for (let i = 0; i < 15; i += 1) assert.match(line, new RegExp(`p${String(i).padStart(2, '0')}\\.ts`));
     });
   });
 
-  it('07-B3: a moved HEAD adds "HEAD moved since the task baseline"', async () => {
+  it('07-B3: a moved HEAD adds one attention omission', async () => {
     await withTask(async (t) => {
       await t.start();
       await t.edit();
@@ -61,15 +61,14 @@ describe('review baseline scope (07-B): the task route pin, and the plain comman
       await t.fx.repo.commitAll('moved head');
       await t.fx.repo.write('src/orders.ts', 'export const later = 1;\n');
       await t.check('green', { ran: 1, failed: 0 });
-      assert.ok((await pinned(t)).omissions.some((omission) => omission.text === 'HEAD moved since the task baseline'));
+      assert.equal((await pinned(t)).omissions.filter((omission) => omission.kind === 'attention' && omission.text.includes('HEAD')).length, 1);
     });
   });
 
-  it('07-B3: with an unmoved HEAD and no pre-existing changes there is no baseline omission', async () => {
+  it('07-B3: with an unmoved HEAD and no pre-existing changes there is no attention omission', async () => {
     await withTask(async (t) => {
       await toRun(t);
-      const omissions = (await pinned(t)).omissions.map((omission) => omission.text).join('\n');
-      assert.doesNotMatch(omissions, /HEAD moved|not covered: pre-existing|no task baseline/);
+      assert.deepEqual((await pinned(t)).omissions.filter((omission) => omission.kind === 'attention'), []);
     });
   });
 
@@ -77,7 +76,7 @@ describe('review baseline scope (07-B): the task route pin, and the plain comman
     await withTask(async (t) => {
       await t.fx.repo.write('src/orders.ts', 'export const changed = 1;\n');
       const out = await runReview(t.runtime, parseArgs('review', [], REVIEW_OPTIONS));
-      assert.doesNotMatch(out.result.omissions.map((omission) => omission.text).join('\n'), /baseline|pre-existing/);
+      assert.deepEqual(out.result.omissions.filter((omission) => omission.kind === 'attention'), []);
     });
   });
 });

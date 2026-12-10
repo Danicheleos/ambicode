@@ -41,13 +41,15 @@ export function sectionEnd(plan: string, start: number, level2: readonly number[
   return level2.find((at) => at > start) ?? plan.length;
 }
 
-/** An iteration is done when a route covering it (start.iteration through start.through) exited `done`, however the review went; an interrupted or blocked route leaves it open. */
+/** An iteration is done when a route covering it (start.iteration through start.through) exited `done`, however the review went; an interrupted or blocked route leaves it open. Only routes after the newest `plan` note count: a new or rewritten plan starts its iterations over. */
 export function doneIterations(entries: readonly LedgerEntry[]): Set<number> {
   const done = new Set<number>();
+  const planAt = entries.findLastIndex((entry) => entry.kind === 'note' && entry['note'] === 'plan');
   for (const exit of entries) {
     if (exit.kind !== 'exit' || exit['reason'] !== 'done') continue;
-    const start = entries.find((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['route'] === exit['route']);
-    if (typeof start?.['iteration'] !== 'number') continue;
+    const startAt = entries.findIndex((entry) => entry.kind === 'step' && entry['step'] === 'start' && entry['route'] === exit['route']);
+    const start = entries[startAt];
+    if (startAt < planAt || typeof start?.['iteration'] !== 'number') continue;
     const through = typeof start['through'] === 'number' ? start['through'] : start['iteration'];
     for (let number = start['iteration']; number <= through; number += 1) done.add(number);
   }

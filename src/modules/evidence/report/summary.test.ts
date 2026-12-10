@@ -87,7 +87,7 @@ describe('summary.md reads like a result, not an audit trail', () => {
 
   it('drops Map, Baseline, Navigation, Revisions, envelope origins and review ids', async () => {
     const text = await renderSummary('ord-17', ledger(), read);
-    for (const dropped of [/Map/, /Baseline/, /Navigation/, /Revisions/, /built from the args text/, /rev-\d/, /0 candidates/, /dirty/, /\(historical\)/, /## Evidence/]) assert.doesNotMatch(text, dropped);
+    for (const dropped of [/Map/, /Baseline/, /Navigation/, /Revisions/, /rev-\d/, /dirty/, /## Evidence/]) assert.doesNotMatch(text, dropped);
   });
 
   it('states every gap once: a limit, a missing plan body, and no formatter configured, nothing from the superseded stop', async () => {
@@ -154,14 +154,14 @@ describe('summary.md reads like a result, not an audit trail', () => {
   });
 
   it('an interrupted exit names the gates it left unanswered', async () => {
-    const out = [...taskRoute('A', 1), exit('A', 'interrupted', { detail: 'a new route started', unanswered: ['plan-unaccepted', 'checks-offer'] })];
+    const out = [...taskRoute('A', 1), exit('A', 'interrupted', { detail: 'a new route started', unanswered: ['plan-unaccepted', 'check-only-unauthorized'] })];
     const text = await renderSummary('ord-17', out, read);
-    assert.match(text, /^- Iteration 1 of 3: interrupted \(a new route started\), unanswered: plan-unaccepted, checks-offer$/m);
+    assert.match(text, /^- Iteration 1 of 3: interrupted \(a new route started\), unanswered: plan-unaccepted, check-only-unauthorized$/m);
   });
 
   it('a task with no checks configured adds no Not verified line', async () => {
     const text = await renderSummary('ord-17', [...taskRoute('A', 1), entry('baseline', { route: 'A', head: 'abc', dirty: [], runnable: 0 }), review('A', 'r', 0), exit('A', 'done', { complete: true })], read);
-    assert.doesNotMatch(text, /nothing was verified by running checks/);
+    assert.match(text, /## Not verified\nnone\n?$/);
   });
 
   it('routes without iterations get one line and their final note; init entries are listed', async () => {
@@ -176,6 +176,33 @@ describe('summary.md reads like a result, not an audit trail', () => {
     assert.doesNotMatch(text, /Because of the loop\./);
     assert.match(text, /## Init\n- scaffold: created config/);
   });
+  it('a review folder with two review routes states only the newest route\'s review state: an earlier route that never recorded one is not listed beside it', async () => {
+    const route = (id: string): LedgerEntry => entry('route', { id, skill: 'review', args: {}, mode: 'interactive', channel: 'hook', trusted: true, session: 's', epoch: 1 });
+    const text = await renderSummary('rev-1', [
+      route('R1'),
+      entry('review', { route: 'R1', reviewId: 'review-a', stage: 'pending', status: 'pending', reviewerRan: false, findings: 0, omissions: 0 }),
+      exit('R1', 'interrupted'),
+      route('R2'),
+      entry('review', { route: 'R2', reviewId: 'review-b', stage: 'recorded', status: 'partial', reviewerRan: true, findings: 1, omissions: 2 }),
+      exit('R2', 'done', { complete: true }),
+    ], read);
+    const notVerified = text.split('## Not verified')[1]!;
+    assert.match(notVerified, /The independent review was partial/);
+    assert.doesNotMatch(notVerified, /did not run/);
+  });
+
+  it('a later review route interrupted before it pinned a review does not hide the earlier route\'s partial review', async () => {
+    const route = (id: string): LedgerEntry => entry('route', { id, skill: 'review', args: {}, mode: 'interactive', channel: 'hook', trusted: true, session: 's', epoch: 1 });
+    const text = await renderSummary('rev-1', [
+      route('R1'),
+      entry('review', { route: 'R1', reviewId: 'review-a', stage: 'recorded', status: 'partial', reviewerRan: true, findings: 1, omissions: 2 }),
+      exit('R1', 'done', { complete: true }),
+      route('R2'),
+      exit('R2', 'interrupted'),
+    ], read);
+    assert.match(text.split('## Not verified')[1]!, /The independent review was partial/);
+  });
+
   it('each iteration row carries its plan title, so one that ended without a closing message still says what it was', async () => {
     const files: Record<string, string> = { ...FILES, [PLAN]: '# Refund\n\nGoal line.\n\n## Iteration 1: Guard the empty list\nx\n\n## Iteration 2 — Seed the reduce\ny\n\n## Iteration 3\nz\n' };
     const text = await renderSummary('ord-17', ledger(), async (file) => files[file] ?? null);

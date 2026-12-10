@@ -14,6 +14,7 @@ import type { ProcessRequest } from '#types/platform/ports';
 import type { AdvanceInput, StartInput, StepMessage, Handler } from '#types/harness';
 import { SESSION_A } from './ids.ts';
 
+const DEFERRED = ['mr-fetch', 'brief'];
 const STEPS = ['review/fetch', 'review/readback', 'review/agent', 'review/agent-work'];
 
 /** The shipped review route with its step texts and the real handlers, on an uncommitted change to `src/orders.ts`. */
@@ -36,13 +37,23 @@ export async function reviewRouteFixture(options: { config?: string; pack?: stri
   const dir = path.join(fx.repo.root, '.ambicode', 'reviews', CHECK_TASK);
   let reviews = 0;
 
-  const start = (input: Partial<StartInput> = {}): Promise<StepMessage> =>
+  /** The hook launch alone: it stops before a deferred step (`mr-fetch`, `brief`). */
+  const launch = (input: Partial<StartInput> = {}): Promise<StepMessage> =>
     fx.engine.start({ skill: 'review', text: 'review my change', requirements: [], task: CHECK_TASK, cwd: fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: fx.scratchpad, ...input });
   const next = (input: Partial<AdvanceInput> = {}): Promise<StepMessage> =>
     fx.engine.advance({ task: CHECK_TASK, cause: 'route-next', scratchpadDir: fx.scratchpad, ...input });
+  /** The launch, then the model's `route next` at each deferred step it stops before: the session as it runs. */
+  const start = async (input: Partial<StartInput> = {}): Promise<StepMessage> => {
+    let message = await launch(input);
+    // Once per deferred step: a check gate raised by `brief` prints at position `brief` again.
+    for (const step of DEFERRED) if (message.position === step) message = await fx.engine.advance({ task: message.task, cause: 'route-next', scratchpadDir: fx.scratchpad });
+    return message;
+  };
   const hook = async (gate: string, option: string): Promise<StepMessage> => {
     const print = (await fx.kinds(CHECK_TASK, 'gate')).findLast((entry) => entry['gate'] === gate);
-    return next({ cause: 'gate-hook', answers: [{ gate, option, ...(print === undefined ? {} : { instance: print.id }) }] });
+    const answered = await next({ cause: 'gate-hook', answers: [{ gate, option, ...(print === undefined ? {} : { instance: print.id }) }] });
+    // The answer arrives by the hook, which stops before a deferred step (a check answer revises `brief`): the model's `route next` runs it.
+    return DEFERRED.includes(answered.position) ? next() : answered;
   };
   const routeId = async (): Promise<string> => (await fx.kinds(CHECK_TASK, 'route')).at(-1)!.id;
   const append = async (fields: Record<string, unknown> & { kind: string }): Promise<LedgerEntry> =>
@@ -62,5 +73,5 @@ export async function reviewRouteFixture(options: { config?: string; pack?: stri
   };
   /** The first review's bundle folder. */
   const bundle = path.join(dir, '1');
-  return { ...base, pages, dir, bundle, start, next, hook, append, synthetic, ledger: () => fx.ledger(CHECK_TASK), kinds: (kind: string) => fx.kinds(CHECK_TASK, kind) };
+  return { ...base, pages, dir, bundle, launch, start, next, hook, append, synthetic, ledger: () => fx.ledger(CHECK_TASK), kinds: (kind: string) => fx.kinds(CHECK_TASK, kind) };
 }

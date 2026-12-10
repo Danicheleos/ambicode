@@ -16,10 +16,28 @@ describe('evaluateReview (07-V)', () => {
     assert.match(out.next === 'revise-fix' ? out.findings[1]! : '', /^f2 src\/other\.ts:1 — /);
   });
 
+  it('a file-level finding is named "whole file", not by its line number', () => {
+    const out = evaluateReview(reviewEntry(), reviewResult({ kind: 'working', findings: [finding({ id: 'f1', scope: 'file', location: { oldPath: 'src/a.ts', newPath: 'src/a.ts', side: 'new', line: 1 } })] }));
+    assert.match(out.next === 'revise-fix' ? out.findings[0]! : '', /^f1 src\/a\.ts whole file — /);
+  });
+
   it('07-V2: no finding, no result, or a reviewer that did not run proceeds', () => {
-    assert.deepEqual(evaluateReview(reviewEntry(), result()), { next: 'proceed' });
-    assert.deepEqual(evaluateReview(reviewEntry(), null), { next: 'proceed' });
-    assert.deepEqual(evaluateReview(reviewEntry({ reviewerRan: false }), result('src/a.ts')), { next: 'proceed' });
+    assert.deepEqual(evaluateReview(reviewEntry(), result()), { next: 'proceed', notFixed: [] });
+    assert.deepEqual(evaluateReview(reviewEntry(), null), { next: 'proceed', notFixed: [] });
+    assert.deepEqual(evaluateReview(reviewEntry({ reviewerRan: false }), result('src/a.ts')), { next: 'proceed', notFixed: [] });
+  });
+
+  it('only findings at or above the threshold (default medium) go to fix; the others come back as notFixed with id, place and problem; none reaching it proceeds', () => {
+    const risky = reviewResult({ kind: 'working', findings: [finding({ id: 'lo', risk: 'low', problem: 'rename it' }), finding({ id: 'hi', risk: 'high' }), finding({ id: 'me', risk: 'medium' }), finding({ id: 'cr', risk: 'critical', scope: 'file' })] });
+    const out = evaluateReview(reviewEntry(), risky);
+    assert.ok(out.next === 'revise-fix');
+    assert.deepEqual(out.findings.map((line) => line.split(' ')[0]), ['hi', 'me', 'cr']);
+    assert.deepEqual(out.notFixed, ['lo src/orders.ts:2 — rename it']);
+    const high = evaluateReview(reviewEntry(), risky, 'high');
+    assert.ok(high.next === 'revise-fix' && high.findings.length === 2 && high.notFixed.length === 2);
+    const lows = reviewResult({ kind: 'working', findings: [finding({ id: 'lo', risk: 'low' })] });
+    assert.equal(evaluateReview(reviewEntry(), lows).next, 'proceed');
+    assert.equal(evaluateReview(reviewEntry(), lows, 'low').next, 'revise-fix');
   });
 
   it('07-V3: a finding line is one line, with the whole problem', () => {

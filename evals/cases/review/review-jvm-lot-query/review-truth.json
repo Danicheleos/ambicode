@@ -19,16 +19,6 @@
           15
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "LotQueryBuilder",
-          "Repository",
-          "Specification"
-        ],
-        "near": "overengineered|over-engineered|unnecessary|abstraction|abstractions|speculative|bloat|generic|single caller|one caller"
-      }
     ]
   },
   {
@@ -44,14 +34,6 @@
           24
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "NoSuchElementException"
-        ],
-        "near": "empty|expected|outcome|outcomes|exception"
-      }
     ]
   },
   {
@@ -66,15 +48,6 @@
           9,
           9
         ]
-      }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "RetestReportService",
-          "LotQueryBuilder"
-        ],
-        "gap": true
       }
     ]
   }

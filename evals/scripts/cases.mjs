@@ -61,7 +61,7 @@ export const BUILDERS = { regex, ledger, tool, never, exists, llm, shared, noEdi
 
 export const CASES = [
   // ---------------------------------------------------------------- review
-  // Five cases on three fixtures (review-cases.mjs): same scaffold in both arms, graded per issue.
+  // Eight cases on five stacks (review-cases.mjs): same scaffold in both arms, graded per issue.
   ...reviewCases(BUILDERS),
   // ---------------------------------------------------------------- plan
   // Four cases on ts-app-medium-plan (plan-cases.mjs): same request in both arms, the plan graded as text.

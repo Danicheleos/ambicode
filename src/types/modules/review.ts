@@ -38,12 +38,17 @@ export const FindingLocation = z.strictObject({
 });
 export type FindingLocation = z.infer<typeof FindingLocation>;
 
+/** The categories a finding may carry. The validator drops a finding outside them; `Finding.category` stays a string so results recorded before the list still parse (`recordedResult` safeParses). */
+export const FindingCategory = z.enum(['correctness', 'requirement', 'design', 'naming', 'tests', 'security', 'dependents', 'policy']);
+
 export const Finding = z.strictObject({
   id: z.string().min(1),
   risk: Risk,
   confidence: Confidence,
   category: z.string().min(1),
   location: FindingLocation,
+  /** `file` when the reviewer gave no line: `location.line` is then only the first addressable line of the file, not a claim about it. */
+  scope: z.enum(['line', 'file']).default('line'),
   /** Other places the same issue occurs, each checked against the diff like `location`; one that fails is dropped with a note. */
   supportingLocations: z.array(FindingLocation).default([]),
   /** Excerpt taken from the checkout or the diff by the validator, never from the model. */
@@ -70,10 +75,30 @@ const RequirementPoint = z.strictObject({
   note: z.string().default(''),
 });
 
+/** EXPERIMENTAL: a `null` line is a finding on the whole file; the validator places it. */
+const ReviewerLocation = FindingLocation.extend({ line: FindingLocation.shape.line.nullable() });
+
+/** One finding as the reviewer writes it. Rows reach the validator unparsed (`ReviewerOutput.findings`), so one malformed row is dropped alone. */
+export const ReviewerFinding = Finding.omit({ id: true, evidence: true, scope: true }).extend({ location: ReviewerLocation });
+export type ReviewerFinding = z.infer<typeof ReviewerFinding>;
+
+/** One requirement row as the reviewer writes it: a finding it names by its 1-based position in `findings`. */
+export const ReviewerRequirementPoint = RequirementPoint.extend({ finding: z.number().int().positive().nullish() });
+export type ReviewerRequirementPoint = z.infer<typeof ReviewerRequirementPoint>;
+
+/** What the reviewer says it read for one changed file: `compared` are the paths it opened beside it. Code checks the path, not the claim. */
+export const ReviewedFile = z.strictObject({ path: z.string().min(1), compared: z.array(z.string()).default([]), note: z.string().default('') });
+export type ReviewedFile = z.infer<typeof ReviewedFile>;
+
 export const ReviewerOutput = z.strictObject({
-  findings: z.array(Finding.omit({ id: true, evidence: true })).default([]),
-  /** Per requirement point. A missed point that is also a finding names it by its 1-based position in `findings`. */
-  requirementCoverage: z.array(RequirementPoint.extend({ finding: z.number().int().positive().nullish() })).default([]),
+  /** Unparsed on purpose: the validator parses each row with `ReviewerFinding`, so a malformed one is dropped with a note and the answer stands. */
+  findings: z.array(z.unknown()).default([]),
+  /** Unparsed like `findings`: a row that is not a `ReviewedFile`, or names a file outside the change, is dropped with a note. */
+  files: z.array(z.unknown()).default([]),
+  /** The reviewer's overall verdict on the change, a few sentences. */
+  assessment: z.string().optional(),
+  /** Per requirement point, unparsed like `findings`: a row that is not a `ReviewerRequirementPoint` is dropped with a note. */
+  requirementCoverage: z.array(z.unknown()).default([]),
   coverageNotes: z.array(z.string()).default([]),
 });
 export type ReviewerOutput = z.infer<typeof ReviewerOutput>;
@@ -94,6 +119,8 @@ const ReviewerRun = z.strictObject({
   rejections: z.array(z.string()).default([]),
   detail: z.string().nullable().default(null),
   rejectedOutputRef: z.string().nullable().default(null),
+  /** The dropped findings, kept whole beside the result, when the validator dropped any. */
+  rejectedFindingsRef: z.string().nullable().default(null),
   at: z.string().nullable().default(null),
 });
 type ReviewerRun = z.infer<typeof ReviewerRun>;
@@ -128,6 +155,10 @@ export const ReviewResult = z.strictObject({
     )
     .default([]),
   findings: z.array(Finding).default([]),
+  /** Per changed file, the reviewer's account of what it compared; results recorded before it have none. */
+  files: z.array(ReviewedFile).default([]),
+  /** The reviewer's overall verdict, copied from its answer; null when it gave none. */
+  assessment: z.string().nullable().default(null),
   omissions: z.array(Omission).default([]),
   /** The reviewer's per-point answer, `ref` resolved to a requirement id and `finding` to the id of a kept finding. */
   requirementCoverage: z.array(RequirementPoint.extend({ finding: z.string().nullable().default(null) })).default([]),

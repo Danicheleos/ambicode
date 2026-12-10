@@ -23,7 +23,7 @@ const summary = async (t: Fixture): Promise<string> => {
 const stop = (t: Fixture) => t.fx.engine.stopHook({ hook_event_name: 'Stop', session_id: SESSION_A, cwd: t.fx.repo.root, scratchpad_dir: t.fx.scratchpad }, { repositoryRoot: t.fx.repo.root, where: '.' });
 
 async function withTask(body: (t: Fixture) => Promise<void>, config?: string): Promise<void> {
-  const t = await taskFixture({ ...(config === undefined ? {} : { config, askChecks: true }) });
+  const t = await taskFixture({ ...(config === undefined ? {} : { config }) });
   try {
     await body(t);
   } finally {
@@ -54,36 +54,33 @@ describe('task route: the exit is listed under Not verified', { concurrency: 4 }
     });
   });
 
-  it('blocked: a key whose newest green run is red lists the key and the exit', async () => {
+  it('a key whose newest green run is red does not block: the route ends done and the report lists the key and the exit', async () => {
     await withTask(async (t) => {
       t.runner.outFor = (command) => (command.startsWith('jest') ? { exitCode: 1, stdout: FAIL } : null);
       await t.fx.repo.write(PLAN, TWO);
       await t.start({ plan: PLAN, text: 'fix `total` for an empty list iteration 2' });
       await t.edit();
       await t.check('green', { ran: 1, failed: 0 });
-      await t.hook('checks-offer', 'run');
       await t.review([]);
       await t.check('green', { ran: 1, failed: 0 });
-      await t.hook('checks-again', 'report the gap');
-      await t.hook('review-again', 'skip');
-      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'blocked');
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
       const text = await summary(t);
       assert.match(text, /app\/unit failed during .*\(last run: exit 1; /);
-      assert.match(text, /- The route ended blocked: .*latest green check of app\/unit is red/);
+      assert.doesNotMatch(text, /The route ended/);
     }, CONFIG);
   });
 
-  it('blocked: a last check that never started says so, not that it is red or passed', async () => {
+  it('a last check that never started does not block: the route ends done and the report says it did not run, not that it is red or passed', async () => {
     await withTask(async (t) => {
       t.runner.outFor = (command) => (command.startsWith('jest') ? { exitCode: 127, stdout: 'sh: jest: command not found\n' } : null);
       await t.start({ text: 'fix `total` for an empty list', headless: true });
       await t.edit();
       await t.check('green', { ran: 1, failed: 0 });
       await stop(t);
-      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'blocked');
-      const detail = String((await t.kinds('exit')).at(-1)?.['detail']);
-      assert.match(detail, /the latest green check of app\/unit did not start \(exit 127\)/);
-      assert.doesNotMatch(detail, /is red|passed/);
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
+      const text = await summary(t);
+      assert.match(text, /app\/unit could not run during the end checks \(last run: exit 127; /);
+      assert.doesNotMatch(text, /The route ended|is red/);
     }, CONFIG);
   });
 
@@ -99,8 +96,8 @@ describe('task route: the exit is listed under Not verified', { concurrency: 4 }
     }
   });
 
-  it('blocked: a failed independent review ends the route blocked, a partial one does not', async () => {
-    for (const [status, reason] of [['error', 'blocked'], ['partial', 'done']] as const) {
+  it('(d) a failed independent review does not block, nor does a partial one: the route ends done and the failed one is a Not verified line', async () => {
+    for (const [status, reason] of [['error', 'done'], ['partial', 'done']] as const) {
       await withTask(async (t) => {
         await t.fx.repo.write(PLAN, TWO);
         await t.start({ plan: PLAN, text: 'fix `total` for an empty list iteration 2' });
@@ -110,9 +107,24 @@ describe('task route: the exit is listed under Not verified', { concurrency: 4 }
         await stop(t);
         const exit = (await t.kinds('exit')).at(-1)?.['reason'];
         assert.equal(exit, reason, status);
-        if (status === 'error') assert.match(await summary(t), /- The route ended blocked: .*the independent review failed/);
+        if (status === 'error') assert.match(await summary(t), /- The independent review failed/);
+        assert.doesNotMatch(await summary(t), /The route ended/);
       });
     }
+  });
+
+  it('a refused reviewer answer is a failed review in the report and never a pass: the Review line says failed, with no "no findings" or "clean"', async () => {
+    await withTask(async (t) => {
+      await t.fx.repo.write(PLAN, TWO);
+      await t.start({ plan: PLAN, text: 'fix `total` for an empty list iteration 2' });
+      await t.edit();
+      await t.check('green', { ran: 1, failed: 0 });
+      await t.review([], { status: 'error' });
+      const report = await readFile(path.join(t.dir, 'report.md'), 'utf8');
+      assert.match(report, /^- review failed$/m);
+      assert.match(report, /^- The independent review failed/m);
+      assert.doesNotMatch(report, /no findings|clean/);
+    });
   });
 
   it('a failed review is stated once for the model: the report has the reason, the exit header does not repeat it', async () => {
@@ -122,11 +134,11 @@ describe('task route: the exit is listed under Not verified', { concurrency: 4 }
       await t.edit();
       await t.check('green', { ran: 1, failed: 0 });
       const ended = await t.review([], { status: 'error' });
-      assert.match(ended.text, /ended: blocked\n/);
+      assert.doesNotMatch(ended.text, /ended: blocked/);
       const report = await readFile(path.join(t.dir, 'report.md'), 'utf8');
       assert.doesNotMatch(ended.text, /independent review failed/i);
       assert.equal(`${ended.text}\n${report}`.match(/^- The independent review failed/gm)?.length, 1);
-      assert.match(report, /- The route ended blocked: the independent review failed/);
+      assert.doesNotMatch(report, /The route ended/);
     });
   });
 

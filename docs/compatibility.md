@@ -118,7 +118,7 @@ requirement components.
 A merge request reaches a review through the `glab` CLI
 (`src/platform/gitlab/glab.ts`): the route's `mr-fetch` step runs
 `glab mr diff --raw` and `glab api projects/<project>/merge_requests/<iid>`
-and writes `reviews/mr-diff.patch` and `mr-diff.json` in the task directory.
+and writes `mr-diff.patch` and `mr-diff.json` at the task directory's root.
 Publication happens only on the review page, which posts each selected finding
 with `glab api -X POST .../discussions`. The fetch fails with `mr-fetch-failed`
 and glab's stderr; a failed post is shown on the page.
@@ -198,6 +198,9 @@ model as a "Stop hook feedback" user message, and `additionalContext` as a syste
 keeps its reason, which carries a step text only as the hook's one link line to the step file; the list does not also go to `additionalContext`,
 which would only repeat it. Record: `plan/migration-v6-reports/step-07/probe-p17.md`.
 
+The reviewer send-back answers `{"decision":"block","reason":...}` on `SubagentStop`, once per launch. That event's
+block is not yet probed live: the output shape is the one `Stop` is probed with, and nothing here has seen a real subagent continue on it.
+
 Which of them may *carry* the contract is not a free choice. Claude Code's
 hook-output schema has a `hookSpecificOutput` variant for only some events,
 and `PostCompact` is not among them (verified against 2.1.278: the accepted
@@ -217,6 +220,11 @@ context, and for `investigate`, `plan` and `task` the steps that run
 `UserPromptSubmit`: the step text with the whole map is written to
 `steps/step-<step>.md` and the hook returns one line that names the file
 (`compose` in `src/harness/engine/execute.ts`). No agent builds it.
+A review launch is the exception: it stops before its slow code steps,
+`mr-fetch` and `brief` (`defer: true` in `routes/review/review.yaml`; the hook
+is cancelled at 30 s). The message tells the model to run
+`route next --task <slug>`, which runs them, and the review's map reaches the
+reviewer inside the brief, not in a hook message.
 The marker dedup means it is sent once per epoch, not once per prompt, but the
 hook process itself does start on every user message (~190ms on the reference
 machine). That cost buys the post-compaction redelivery; dropping the

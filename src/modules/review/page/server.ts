@@ -110,7 +110,7 @@ export async function startPageServer(options: PageServerOptions): Promise<PageS
     if (request.method === 'GET') {
       const link = LINK.exec(url)?.[1];
       if (link !== undefined) {
-        // A prefetch or an embedded request must not spend the single use.
+        // The link stays reusable for 24 h (PAGE_SESSION_MS); a prefetch or embedded request must still not open it as a page.
         const mode = request.headers['sec-fetch-mode'];
         if (mode !== undefined && mode !== 'navigate') return reply(403, 'This link opens only as a page.');
         const found = [...links].find(([token]) => same(link, token));

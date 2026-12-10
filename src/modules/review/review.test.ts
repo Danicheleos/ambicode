@@ -196,7 +196,7 @@ describe('U17 location validation', () => {
     return {
       risk: 'high' as const,
       confidence: 'high' as const,
-      category: 'correctness',
+      category: 'correctness' as const,
       location,
       problem: 'x', impact: 'i', confidenceReason: 'c',
       suggestedComment: 'y',
@@ -208,12 +208,12 @@ describe('U17 location validation', () => {
 
   function run(findings: ReturnType<typeof candidate>[], overrides: Partial<Parameters<typeof validateFindings>[0]> = {}) {
     return validateFindings({
-      output: { findings, requirementCoverage: [], coverageNotes: [] },
+      output: { findings, files: [], requirementCoverage: [], coverageNotes: [] },
       files: [file],
+      excluded: [],
       snapshotText: new Map([
         ['src/orders.ts', 'export function total(amounts: number[]) {\n  return amounts.reduce((a, b) => a + b, 0);\n}\n'],
       ]),
-      maxFindings: 7,
       knownRuleIds: new Set(['common-design/reuse-before-reimplementing']),
       knownRequirementIds: new Set(['ORD-17']),
       ...overrides,
@@ -234,7 +234,7 @@ describe('U17 location validation', () => {
     const result = expectInvalid(
       run([candidate({ oldPath: 'src/invented.ts', newPath: 'src/invented.ts', side: 'new', line: 2 })]),
     );
-    assert.match(result.rejections.join('\n'), /is not a file in this review/);
+    assert.match(result.rejections.join('\n'), /is not a changed file of this review/);
     assert.match(result.reason, /could not be verified against the pinned change/);
   });
 

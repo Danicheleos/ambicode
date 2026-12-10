@@ -1,6 +1,7 @@
-import { runCheckOnly, runnableKeys } from '#modules/checks/run/check-command';
+import { didNotStart, runCheckOnly, runnableKeys } from '#modules/checks/run/check-command';
 import { checkApprovalKey } from '#modules/checks/selection/authorize';
 import { groupByProject } from '#modules/review/bundle/bundle';
+import { SECTION_NUMBERS } from '#modules/review/findings/report';
 import { openWorkspace } from '#modules/config/workspace';
 import { isAmbicodeError } from '#util/errors';
 import type { DiffFile } from '#types/platform/git';
@@ -31,7 +32,8 @@ export async function runReviewChecks(input: HandlerInput, files: readonly DiffF
         if (outcome.outcome === 'waiting') waiting.push({ key, files: paths });
         else if (outcome.outcome === 'declined') notes.push(`${key} was not run: declined, so it verified nothing.`);
         else if (outcome.outcome === 'not-run') notes.push(`${key} was not run: ${outcome.status} (${outcome.detail}), so it verified nothing.`);
-        else if (outcome.entry['exit'] !== 0) notes.push(`${key} failed with exit ${String(outcome.entry['exit'])} on ${paths.join(' ')}: a failure, not a pass (section 3).`);
+        else if (didNotStart(Number(outcome.entry['exit']))) notes.push(`${key} did not start (exit ${String(outcome.entry['exit'])}) on ${paths.join(' ')}: the shell could not run the command, so it verified nothing (section ${SECTION_NUMBERS.omissions}).`);
+        else if (outcome.entry['exit'] !== 0) notes.push(`${key} failed with exit ${String(outcome.entry['exit'])} on ${paths.join(' ')}: a failure, not a pass (section ${SECTION_NUMBERS.omissions}).`);
       } catch (error) {
         if (!isAmbicodeError(error)) throw error;
         notes.push(`${key} was not run: ${error.code}: ${error.message}`);

@@ -11,6 +11,7 @@ export function finding(overrides: Partial<Finding> & { id: string }): Finding {
     risk: 'high',
     confidence: 'medium',
     category: 'correctness',
+    scope: 'line',
     location: { oldPath: 'src/orders.ts', newPath: 'src/orders.ts', side: 'new', line: 2 },
     evidence: '  return amounts.reduce((a, b) => a + b, 0);',
     problem: 'The reduce has no initial value when the list is empty.',
@@ -71,11 +72,14 @@ export function reviewResult(options: FixtureOptions = {}): ReviewResult {
       rejections: [],
       detail: reviewerStatus === 'ok' ? null : `The reviewer failed: ${HOSTILE}`,
       rejectedOutputRef: null,
+      rejectedFindingsRef: null,
       at: null,
     },
     checks: [{ key: 'web/lint', phase: 'green', exit: 1, files: ['src/orders.ts'] }],
     changedFiles: [],
     requirementCoverage: [],
+    files: [],
+    assessment: null,
     findings: options.findings ?? [
       finding({ id: 'f-aaaa' }),
       finding({

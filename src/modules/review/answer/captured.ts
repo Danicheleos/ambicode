@@ -1,4 +1,9 @@
 import type { LedgerEntry } from '#types/modules/evidence';
+import type { ReviewEntry } from '#types/modules/checks';
+
+/** The newest review entry of a chain (pending or recorded), or with `recorded` the newest one whose answer was recorded: the one place that answers "which review is the latest". */
+export const latestReview = (entries: readonly LedgerEntry[], recorded = false): ReviewEntry | undefined =>
+  entries.findLast((entry): entry is ReviewEntry => entry.kind === 'review' && (!recorded || entry['stage'] === 'recorded'));
 
 /** One review has a pending entry and, once recorded, a later recorded one: only the newest per id says where it stands. */
 export function newestReviews(entries: readonly LedgerEntry[]): Map<string, LedgerEntry> {

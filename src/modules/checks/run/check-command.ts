@@ -68,7 +68,7 @@ export async function runnableChecks(workspace: Workspace, project: ProjectConfi
   return listed;
 }
 
-const stepOf = (view: RouteView): string => (view.position === 'complete' ? 'complete' : view.position);
+export const stepOf = (view: RouteView): string => (view.position === 'complete' ? 'complete' : view.position);
 
 const keyOf = (entry: LedgerEntry): readonly unknown[] => {
   const keys = (entry['values'] as { key?: unknown } | undefined)?.key;

@@ -25,6 +25,7 @@ import { baselineIn, touchedSet } from '#modules/checks/workspace/baseline';
 import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { isTestPath } from '#util/path-classes';
 import { ReviewResult } from '#types/modules/review';
+import { latestReview } from '#modules/review/answer/captured';
 import type { Runtime } from '#types/composition';
 import type { LedgerEntry } from '#types/modules/evidence';
 import type { Handler, HandlerInput, HandlerResult } from '#types/harness';
@@ -59,7 +60,7 @@ function projectsOf(input: HandlerInput, config: AmbicodeConfig, paths: readonly
 
 /** The latest pinned review's result and the folder holding its changed.diff, or null when none is pinned or its file is unreadable. */
 async function pinnedReview(input: HandlerInput, chain: readonly LedgerEntry[]): Promise<{ result: ReviewResult; directory: string } | null> {
-  const file = chain.findLast((entry) => entry.kind === 'review')?.['result'];
+  const file = latestReview(chain)?.['result'];
   if (typeof file !== 'string') return null;
   const parsed = await input.runtime.fs.readText(path.join(input.dir.repositoryRoot, file)).then((text) => ReviewResult.safeParse(JSON.parse(text)), () => null).catch(() => null);
   return parsed?.success ? { result: parsed.data, directory: path.dirname(path.join(input.dir.repositoryRoot, file)) } : null;

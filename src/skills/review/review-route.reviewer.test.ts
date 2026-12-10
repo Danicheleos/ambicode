@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { gapsOf } from '#modules/evidence/report/report';
 import { CHECK_CONFIG, CHECK_TASK } from '#testing/fixtures/check-fixture';
 import { reviewRouteFixture } from '#testing/fixtures/review-route-fixture';
@@ -20,11 +21,11 @@ describe('review route: route next records the reviewer answer file', { concurre
   it('the work file names the answer file and carries neither a cd line nor the request', async () => {
     const t = await reviewRouteFixture({ config: REVIEW_CONFIG });
     try {
-      await t.start();
+      await t.start({ text: 'request-7f3a' });
       assert.equal((await t.hook('estimate', 'run')).position, 'review-agent');
       const work = await readFile(path.join(t.dir, 'steps', 'work-review-agent.md'), 'utf8');
       assert.match(work, /answer: .*[\\/]1[\\/]answer\.json/);
-      assert.doesNotMatch(work, /Run commands from|cd '|review record|review my change/);
+      assert.doesNotMatch(work, /Run commands from|cd '|review record|request-7f3a/);
     } finally {
       await t.fx.dispose();
     }
@@ -37,10 +38,29 @@ describe('review route: route next records the reviewer answer file', { concurre
       await answer(t.bundle, ANSWER);
       const next = await t.next();
       assert.equal(next.position, 'readback');
-      assert.match(next.text, /Review read-back[\s\S]*## review\.record\n1\. WHAT WAS REVIEWED[\s\S]*4\. OMISSIONS/);
+      assert.match(next.text, /## review\.record\n1\. WHAT WAS REVIEWED[\s\S]*4\. OMISSIONS/);
       assert.match(next.text, /read only the diff/);
+      assert.ok(next.text.includes(`The full report: ${pathToFileURL(path.join(await realpath(t.bundle), 'report.txt')).href}`), 'the readback is given the report as a file URL though no finding was recorded');
       assert.deepEqual((await t.kinds('review')).map((entry) => entry['stage']), ['pending', 'recorded']);
       assert.equal((await t.kinds('review')).at(-1)?.['status'], 'partial');
+    } finally {
+      await t.fx.dispose();
+    }
+  });
+
+  it('a review with no recorded check never reads as a pass: the brief says no check, the result is partial with that gap, the report says passed nowhere', async () => {
+    const t = await reviewRouteFixture({ config: checksOf('      unit: { all: null, file: null }\n      typecheck: { all: null, file: null }\n') });
+    try {
+      await t.start();
+      assert.deepEqual(await t.kinds('check'), []);
+      const brief = await readFile(path.join(t.bundle, 'brief.md'), 'utf8');
+      assert.match(/## Check results\n([\s\S]*?)(?=\n## |$)/.exec(brief)?.[1] ?? '', /No check recorded for this task: nothing was verified by execution/);
+      await answer(t.bundle, ANSWER);
+      await t.next();
+      const recorded = (await t.kinds('review')).at(-1)!;
+      assert.equal(recorded['status'], 'partial');
+      assert.match(String(recorded['statusReason']), /no check recorded, so nothing was verified by execution/);
+      assert.doesNotMatch(await readFile(path.join(t.bundle, 'report.txt'), 'utf8'), /passed/i);
     } finally {
       await t.fx.dispose();
     }
@@ -125,8 +145,8 @@ describe('task route: route next records the reviewer answer file', { concurrenc
     try {
       await toReviewer(t);
       const ended = await t.next();
-      assert.equal(ended.position, 'complete', 'a failed review ends the route blocked: no write step');
-      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'blocked');
+      assert.equal(ended.position, 'complete', 'a failed review ends the route: no write step');
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
       assert.equal((await t.kinds('review')).at(-1)?.['status'], 'error');
       assert.match(gapsOf(await t.ledger()).join('\n'), /The independent review failed/);
     } finally {

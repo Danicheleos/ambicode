@@ -22,7 +22,7 @@ async function register(runtime: Runtime, state: PageState, slug: string): Promi
   return typeof url === 'string' ? url : null;
 }
 
-/** Runs until the page server stops, or returns at once when this repository's server already runs. Prints the link, preceded by any note, for the step that spawned it. */
+/** Runs until the page server stops, or returns at once when this repository's server already runs. Prints the link, followed by any note, for the step that spawned it. */
 export const reviewPageCommand: CliCommand = {
   name: 'review page',
   summary: "Open the task's recorded review on the repository's local review page server (--task); prints its login link (valid 24 h).",
@@ -30,8 +30,7 @@ export const reviewPageCommand: CliCommand = {
   run: async (runtime, args) => {
     const slug = taskOf('review page', args);
     const root = (await resolveTaskDir(runtime, slug, 'review')).repositoryRoot;
-    const open = new Set<string>();
-    const app = pageApp(runtime, root, open);
+    const app = pageApp(runtime, root);
     if ((await app.admit(new URLSearchParams({ task: slug }))) === null) throw new AmbicodeError('review-unreadable', `${slug} has no readable recorded review to show.`, { field: 'task' });
     const said = (line: string): void => void process.stdout.write(`${line}\n`);
 
@@ -62,8 +61,8 @@ export const reviewPageCommand: CliCommand = {
     }
     const own = { port: server.port, secret };
     await writePageState(runtime.fs, root, own);
-    // One write: the spawning step stops reading at the first newline it sees.
-    said(`${note === null ? '' : `${note}\n`}${server.mint(`/r/${encodeURIComponent(slug)}`)}`);
+    // The link first: the spawning step keeps only the first stdout line.
+    said(`${server.mint(`/r/${encodeURIComponent(slug)}`)}${note === null ? '' : `\n${note}`}`);
     process.stdout.on('error', () => undefined);
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => void server.stop(signal));
     const reason = await server.stopped;

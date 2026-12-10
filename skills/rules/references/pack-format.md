@@ -7,9 +7,9 @@ The field-by-field reference for `.ambicode/policies/<id>.yaml`. The worked exam
   collision with a built-in is an error unless you mean to replace it wholesale
   with `replaces: builtin/<id>`.
 - **`authority`** — `team`, `observed` or `inherited`, following the source. The
-  reviewer acts on it: an `observed` or `inherited` rule is never reported as a
-  violation on the strength of the label alone, a `team` rule is. Getting this
-  wrong changes review output. **When in doubt, `observed` — and say so.**
+  brief groups rules by it, but the reviewer treats every rule in the brief as
+  the project's standard whatever its label, and meets the rule's `Evidence:` bar
+  when one is printed. Label by provenance. **When in doubt, `observed` — and say so.**
 - **`source`** — required on the pack (not only on rules): `location`, one line saying where the pack's
   rules come from, e.g. `CONTRIBUTING.md`.
 - **`appliesTo`** — globs for the project or language scope, from the real file layout. Never an

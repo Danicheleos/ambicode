@@ -24,7 +24,7 @@ describe('review page', () => {
     try {
       await repo.write('a.txt', 'a\n');
       await repo.commitAll('base');
-      const app = pageApp(await createRuntime({ cwd: repo.root }), repo.root, new Set());
+      const app = pageApp(await createRuntime({ cwd: repo.root }), repo.root);
       const call = (method: 'GET' | 'POST') => app.handle({ method, path: '/terminate', form: new URLSearchParams(), csrf: 'c' });
       assert.equal((await call('GET')).status, 405);
       const done = await call('POST');

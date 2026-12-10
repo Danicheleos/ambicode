@@ -15,9 +15,10 @@ and pipe it again; do not hand-edit retrieved content into it.
 the largest contributors. Usually something uncommitted and generated — a
 lockfile, build output — is in the working tree. Commit or ignore it, or split
 the change. Raising the limit is a deliberate decision, not the default advice.
+On the task route the review is skipped instead: the exceeded limits are a Not verified line and the route ends done.
 
 **`nothing-to-review`.** Nothing changed, or the patterns took all of it. No
-reviewer ran. Say which; do not widen the patterns without asking.
+reviewer ran. The route ends `done` with no question and a new standalone review leaves no folder of its own (an empty `reviews/` parent may stay). Say which; do not widen the patterns without asking.
 
 **`baseline-missing`.** Branch review needs a baseline. AMBICODE will not guess a
 default branch name. AskUserQuestion which ref, then pass `--base <ref>`.
@@ -138,10 +139,11 @@ message names the pack and the reason. Changing it is a deliberate edit to that
 pack's `commandPolicy`, not something to work around.
 
 The `Stop` hook blocks a finishing message at most once per route, naming what to fix;
-a second failing stop is allowed.
+a second failing stop is allowed. The reviewer's `SubagentStop` is blocked once per launch when its answer lacks a
+`files` row or names a `compared` path it never read; that `decision: block` on `SubagentStop` is not yet probed live.
 
 **`invalid-output`.** Printed in the review report when the reviewer's answer could not be verified
-(no JSON block, or a location outside the diff). It is not a clean review. Report the printed
+(no JSON block, or every finding dropped as malformed or at a location outside the diff). A single dropped item (a finding, files row or requirement row) is listed in Part 4 and the review is partial. It is not a clean review. Report the printed
 rejections as they are; do not retry.
 
 **`brief-failed`.** `brief.mjs` threw while building the reviewer's brief; the message carries the
@@ -150,12 +152,12 @@ first stack lines. Nothing was reviewed. Report it verbatim and stop.
 **`review-missing`.** The task has no review on record, so there is nothing to brief. Nothing was
 reviewed. Report it verbatim and stop.
 
-**`review-unreadable`.** The review's `result.json` parses but is not a review result (wrong shape).
+**`review-unreadable`.** The review's `result.json` is missing, is not JSON or is not a review result (wrong shape).
 On the review route this is the error: do not hand-edit the file; run `route next --task <slug>`
-again. A `result.json` that is missing or malformed fails there without this code. On the task
+again. On the task
 route a result file that is missing, malformed or of the wrong shape raises no error: the review is recorded as failed with the cause, the
-route ends blocked ("the independent review failed") and the report lists the gap, so `route next`
-then answers `route-not-open`; start the task again to redo the iteration.
+route ends done and the report lists "The independent review failed" under Not verified, so `route next`
+then answers `route-not-open`. The iteration counts as done, so starting the task again does not redo the review of it: the author decides.
 
 **`script-failed` / `script-output-invalid` / `script-name-invalid`.** A route step
 `script(<name>)` runs `skills/<skill>/scripts/<name>.mjs`. `script-failed`: it exited

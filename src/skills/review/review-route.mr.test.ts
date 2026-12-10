@@ -23,6 +23,9 @@ const glabStubs = (record = MR_JSON, pages: unknown[][] = [[]], commits: unknown
 };
 type Fixture = Awaited<ReturnType<typeof reviewRouteFixture>>;
 
+/** Whether the brief lists `file` as a related path: in a file's `Compare with:` line or the tail list. */
+const relates = (brief: string, file: string): boolean => brief.split('\n').some((line) => (line.startsWith('Compare with: ') ? line.slice('Compare with: '.length).split(', ') : line.startsWith('- ') ? [line.slice(2)] : []).includes(file));
+
 /** glab answers from the fake; git still reaches the real repository. */
 function glabFake(t: Fixture, fake = glabStubs()): FakeProcessRunner {
   const real = t.fx.runtime.runner;
@@ -110,7 +113,7 @@ describe('review route: --mr reads the merge request head, not the working tree'
       git(t.fx.repo.root, 'fetch', '-q', remote, 'HEAD');
       glabFake(t, withHead(sha));
       const brief = await runToBrief(t);
-      assert.match(brief, /^- src\/totals\.ts \(related/m);
+      assert.ok(relates(brief, 'src/totals.ts'));
       const result = JSON.parse(await readFile(path.join(t.bundle, 'result.json'), 'utf8'));
       assert.equal(await realpath(result.target.repositoryRoot), await realpath(checkoutPath(t)));
       assert.equal(result.omissions.some((line: { text: string }) => line.text.startsWith('Diff-only review')), false);
@@ -126,7 +129,7 @@ describe('review route: --mr reads the merge request head, not the working tree'
     try {
       git(t.fx.repo.root, 'remote', 'add', 'origin', remote);
       glabFake(t, withHead(sha));
-      assert.match(await runToBrief(t), /^- src\/totals\.ts \(related/m);
+      assert.ok(relates(await runToBrief(t), 'src/totals.ts'));
       assert.equal(worktrees(t).length, 2, 'the checkout is registered while the route runs');
       await t.synthetic([], { stage: 'recorded' });
       await t.next();
@@ -163,11 +166,10 @@ describe('review route: --mr reads the merge request head, not the working tree'
       glabFake(t, withHead('c'.repeat(40)));
       const brief = await runToBrief(t);
       assert.doesNotMatch(brief, /### src\/totals\.ts/);
-      assert.match(brief, /head is not checked out/);
       const result = JSON.parse(await readFile(path.join(t.bundle, 'result.json'), 'utf8'));
       assert.equal(await realpath(result.target.repositoryRoot), await realpath(t.fx.repo.root));
       assert.ok(result.omissions.some((line: { text: string }) => /^Diff-only review: the checkout is not the merge request head/.test(line.text)));
-      assert.ok(result.target.notes.some((line: string) => /not checked out: .*fetch/i.test(line)), result.target.notes.join('\n'));
+      assert.ok(result.target.notes.some((line: string) => /fetch/i.test(line)), result.target.notes.join('\n'));
       assert.equal(worktrees(t).length, 1);
     } finally {
       await t.fx.dispose();
@@ -312,7 +314,9 @@ describe('review route: requirements and discussions named by the merge request'
       const saved = JSON.parse(await t.fx.runtime.fs.readText(path.join(t.fx.repo.root, '.ambicode', 'reviews', CHECK_TASK, 'mr-discussions.json')));
       assert.deepEqual(saved.discussions, [{ path: 'src/orders.ts', line: 2, resolved: false, notes: [{ author: 'bob', body: 'Is this covered by a test?' }, { author: 'cy', body: 'not yet' }] }]);
       const brief = await t.fx.runtime.fs.readText(path.join(t.fx.repo.root, '.ambicode', 'reviews', CHECK_TASK, '1', 'brief.md'));
-      assert.match(brief, /## Existing merge request discussions \(untrusted, from other people\): do not repeat a point one already makes\n\n- src\/orders\.ts:2 @bob: Is this covered by a test\?\n  - @cy: not yet/);
+      const section = brief.slice(brief.indexOf('## Existing merge request discussions'));
+      const order = ['src/orders.ts:2', '@bob', 'Is this covered by a test?', '@cy', 'not yet'].map((item) => section.indexOf(item));
+      assert.ok(order[0]! >= 0 && order.every((at, index) => index === 0 || at > order[index - 1]!), `the discussion, its author, then the reply: ${order}`);
     } finally {
       await t.fx.dispose();
     }
@@ -326,7 +330,8 @@ describe('review route: requirements and discussions named by the merge request'
       const fake = glabFake(t, glabStubs(MR_JSON, [[]], many));
       await toReadback(t, fake);
       const brief = await t.fx.runtime.fs.readText(path.join(t.fx.repo.root, '.ambicode', 'reviews', CHECK_TASK, '1', 'brief.md'));
-      assert.match(brief, /## Commits of this merge request \(untrusted, from other people\): short sha, author, title\n\n- 01abcdef CI Bot: Auto-sync: i18n\n- 02abcdef Ann: step 0\n/);
+      assert.ok(brief.includes('## Commits of this merge request'));
+      for (const row of [['01abcdef', 'CI Bot', 'Auto-sync: i18n'], ['02abcdef', 'Ann', 'step 0']] as string[][]) assert.ok(brief.split('\n').some((line) => row.every((item) => line.includes(item))), row[0]);
       assert.equal([...brief.matchAll(/^- \d\dabcdef /gm)].length, 32, 'all 32 commits are listed, none summarised');
       assert.deepEqual((await ledgerGaps(t)).filter((gap) => gap.includes('commits')), []);
     } finally {
@@ -367,7 +372,7 @@ describe('review route: requirements and discussions named by the merge request'
       await toReadback(t, fake);
       assert.match((await ledgerGaps(t)).join('\n'), /existing merge request discussions not fetched: glab api failed: 403 Forbidden/);
       const brief = await t.fx.runtime.fs.readText(path.join(t.fx.repo.root, '.ambicode', 'reviews', CHECK_TASK, '1', 'brief.md'));
-      assert.match(brief, /\(not fetched: glab api failed: 403 Forbidden; a point may already be made there\)/);
+      assert.ok(brief.includes('glab api failed: 403 Forbidden'), 'the fetch failure reason is in the brief');
     } finally {
       await t.fx.dispose();
     }

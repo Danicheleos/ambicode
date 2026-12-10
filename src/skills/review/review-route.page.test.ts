@@ -32,9 +32,20 @@ function glabFake(t: Fixture): void {
 }
 
 describe('review route: the local page step', () => {
-  it('starts the page as a detached process and delivers its link to the readback, for a local target with a finding', async () => {
+  it('is skipped, with no process and no link, for a local target even with a finding', async () => {
     await withReview(async (t) => {
       await t.start();
+      const readback = await t.synthetic([finding({ id: 'f-1' })]);
+      assert.equal(readback.position, 'readback');
+      assert.equal(t.pages.length, 0);
+      assert.doesNotMatch(readback.text, /^## review\.page|127\.0\.0\.1/m);
+    });
+  });
+
+  it('starts the page as a detached process and delivers its link to the readback, for a merge request with a finding', async () => {
+    await withReview(async (t) => {
+      glabFake(t);
+      await t.start({ target: { branch: false, base: null, mr: MR } });
       const readback = await t.synthetic([finding({ id: 'f-1' })]);
       assert.equal(readback.position, 'readback');
       assert.match(readback.text, new RegExp(`## review\\.page\\nReview page: ${PAGE_URL}$`));
@@ -75,6 +86,20 @@ describe('review route: the local page step', () => {
       assert.equal(t.pages.length, 1, 'a merge-request review gets its page even without a finding');
     });
   });
+
+  it('takes the first stdout line as the link and the lines after it as the note', async () => {
+    await withReview(async (t) => {
+      glabFake(t);
+      const note = 'Port 45831 is held by another process, which is left alone; the review page uses a free port instead.';
+      const real = t.fx.runtime.runner;
+      t.fx.runtime.runner = { run: (request) => (request.detached === true ? Promise.resolve({ kind: 'exited', exitCode: 0, stdout: `${PAGE_URL}\n${note}\n`, stderr: '', truncated: false, durationMs: 1, failure: null }) : real.run(request)) };
+      await t.start({ target: { branch: false, base: null, mr: MR } });
+      const readback = await t.synthetic([finding({ id: 'f-1' })]);
+      const at = readback.text.indexOf(PAGE_URL);
+      assert.ok(at >= 0 && readback.text.indexOf(note) > at && readback.text.trimEnd().endsWith(note), 'the link, then the note');
+      assert.ok(!readback.text.includes('review-unreadable'));
+    });
+  });
 });
 
 describe('the page step when the page cannot start', () => {
@@ -82,10 +107,12 @@ describe('the page step when the page cannot start', () => {
     await withReview(async (t) => {
       const real = t.fx.runtime.runner;
       t.fx.runtime.runner = { run: (request) => (request.detached === true ? Promise.resolve({ kind: 'exited', exitCode: 2, stdout: '', stderr: 'error [review-unreadable]: x\n', truncated: false, durationMs: 1, failure: null }) : real.run(request)) };
-      await t.start();
+      glabFake(t);
+      await t.start({ target: { branch: false, base: null, mr: MR } });
       const readback = await t.synthetic([finding({ id: 'f-1' })]);
-      assert.match(readback.text, /^Review page unavailable: error \[review-unreadable\]/m);
-      assert.doesNotMatch(readback.text, /^Review page: http/m);
+      assert.deepEqual((await t.kinds('step')).filter((entry) => entry['step'] === 'page').map((entry) => entry['status']), ['completed']);
+      assert.ok(readback.text.includes('review-unreadable'), 'the reason is in the payload');
+      assert.ok(!readback.text.includes('http'), 'no link');
     });
   });
 });

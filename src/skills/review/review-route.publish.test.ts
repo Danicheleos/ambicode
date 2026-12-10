@@ -47,7 +47,7 @@ async function withReview(mr: boolean, body: (t: Fixture, glab: ReturnType<typeo
   }
 }
 
-interface Page { slug: string; get(url?: string): Promise<HttpResponse>; index(): Promise<HttpResponse>; post(url: string, form: Record<string, string | string[]>, extra?: Record<string, string>): Promise<HttpResponse>; csrf: string; close(url?: string): Promise<HttpResponse> }
+interface Page { slug: string; get(url?: string): Promise<HttpResponse>; index(): Promise<HttpResponse>; post(url: string, form: Record<string, string | string[]>, extra?: Record<string, string>): Promise<HttpResponse>; csrf: string; close(url?: string): Promise<HttpResponse>; terminate(): Promise<HttpResponse> }
 
 /** The loopback network without sockets: the server's handler is reached directly, a port that another process holds refuses to bind, and a call reaches only the server that listens. */
 function fakeNet(foreignPort: number | null = null) {
@@ -73,7 +73,7 @@ type Net = ReturnType<typeof fakeNet>;
 /** Fresh per review run: the secret first (the command asks for it before starting), then one link per mint. */
 const makeIds = (): IdSource => { let calls = 0; let sessions = 0; return { reviewId: () => 'r', sessionId: () => `session-${++sessions}`, capability: () => (calls++ === 0 ? 'server-secret-0123456789' : `link-${calls}-0123456789abcdef`), csrfToken: () => 'csrf-1' }; };
 
-/** What the commands print: the link (and a note before it), captured so nothing reaches the test output. */
+/** What the commands print: the link (and a note after it), captured so nothing reaches the test output. */
 let printed: string[] = [];
 
 /** The real `review page` command on a fake network: the first run starts the server and stays, a later run registers with it and ends. */
@@ -106,8 +106,9 @@ async function openPage(t: Fixture, net: Net = fakeNet(), slug = CHECK_TASK, coo
       for (const [key, value] of Object.entries({ csrf: 'csrf-1', ...form })) for (const one of [value].flat()) body.append(key, one);
       return send({ method: 'POST', url: own(route), body: body.toString(), headers: { host: url.host, ...(jar === undefined ? {} : { cookie: jar }), origin: `http://${url.host}`, 'sec-fetch-site': 'same-origin', ...extra } }, jar);
     },
-    close: async (route = '/close') => {
-      const done = await send({ method: 'POST', url: own(route), body: 'csrf=csrf-1', headers: { host: url.host, ...(jar === undefined ? {} : { cookie: jar }), origin: `http://${url.host}` } }, jar);
+    close: (route = '/close') => send({ method: 'POST', url: own(route), body: 'csrf=csrf-1', headers: { host: url.host, ...(jar === undefined ? {} : { cookie: jar }), origin: `http://${url.host}` } }, jar),
+    terminate: async () => {
+      const done = await send({ method: 'POST', url: '/terminate', body: 'csrf=csrf-1', headers: { host: url.host, ...(jar === undefined ? {} : { cookie: jar }), origin: `http://${url.host}` } }, jar);
       // The server stops on the next turn after a reply that ends it.
       await new Promise((resolve) => setTimeout(resolve, 10));
       if (net.handler === null) await running;
@@ -134,7 +135,7 @@ describe('publishing from the review page', () => {
       assert.doesNotMatch(after, /name="pick" value="[13]"/);
       assert.match(after, /name="pick" value="2"/);
       assert.match(after, /posted \(discussion disc-1\)/);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -147,7 +148,7 @@ describe('publishing from the review page', () => {
       assert.deepEqual([first.body, second.body].filter((body) => /already posted/.test(body!)).length, 1);
       await page.post('/publish', form);
       assert.equal(bodies(fake).length, 1);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -158,7 +159,7 @@ describe('publishing from the review page', () => {
       const argv = fake.argvs().find((args) => args.includes('POST'))!;
       const position = JSON.parse(argv[argv.indexOf('-F') + 1]!.slice(9));
       assert.deepEqual([position.old_path, position.old_line, position.new_line], ['src/orders.ts', 2, undefined]);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -174,7 +175,7 @@ describe('publishing from the review page', () => {
       broken.on = false;
       assert.match((await page.post('/publish', { pick: '1', 'comment-1': 'try' })).body!, /#1<\/b> posted/);
       assert.equal(bodies(fake).length, 2);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -191,7 +192,7 @@ describe('publishing from the review page', () => {
       const html = (await page.get()).body!;
       assert.match(html, /name="pick" value="2"/);
       assert.doesNotMatch(html, /name="pick" value="[13]"/);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -206,7 +207,7 @@ describe('publishing from the review page', () => {
       assert.equal(done.status, 410);
       assert.match(done.body!, /This review was deleted while the request waited; nothing was posted\./);
       assert.deepEqual(bodies(fake), []);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -217,7 +218,7 @@ describe('publishing from the review page', () => {
       const shown = await page.get();
       assert.equal(shown.status, 500);
       assert.match(shown.body!, /publication\.json is not valid JSON; no comment was posted/);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -233,7 +234,7 @@ describe('publishing from the review page', () => {
       assert.equal((await page.post('/publish', { pick: '1', csrf: 'wrong', 'comment-1': 'x' })).status, 403);
       assert.equal((await page.post('/publish', { pick: '1', 'comment-1': 'x' }, { origin: 'https://evil.example' })).status, 403);
       assert.equal(bodies(fake).length, 1);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -245,7 +246,7 @@ describe('publishing from the review page', () => {
       assert.match(html, /#1<\/b>/);
       assert.equal((await page.post('/publish', { pick: '1', 'comment-1': 'x' })).status, 404);
       assert.equal(bodies(fake).length, 0);
-      await page.close();
+      await page.terminate();
     });
   });
 
@@ -274,7 +275,7 @@ describe('publishing from the review page', () => {
       assert.doesNotMatch(after, /name="pick-req"/);
       assert.match(after, /posted as a note \(discussion disc-1\)/);
       assert.equal((await page.post('/publish', { 'pick-req': '3', 'comment-req-3': 'x' })).status, 400);
-      await page.close();
+      await page.terminate();
     }, requirements);
   });
 
@@ -294,14 +295,14 @@ describe('publishing from the review page', () => {
         const file = path.join(t.fx.repo.root, '.ambicode', 'page.json');
         assert.equal(JSON.parse(await t.fx.runtime.fs.readText(file)).port, 45831);
         if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600);
-        await page.close();
+        await page.terminate();
         assert.equal(await t.fx.runtime.fs.exists(file), false);
       }, undefined, PORT_CONFIG);
       await withReview(true, async (t) => {
         const net = fakeNet();
         const page = await openPage(t, net);
         assert.deepEqual(net.listened, [0]);
-        await page.close();
+        await page.terminate();
       });
     });
 
@@ -317,8 +318,7 @@ describe('publishing from the review page', () => {
         assert.match(index, new RegExp(`href="/r/${OTHER}"`));
         assert.match(index, /3 findings|\d+ of 3 posted/);
         assert.equal((await second.get()).status, 200);
-        await second.close();
-        await first.close();
+        await first.terminate();
       });
     });
 
@@ -327,13 +327,13 @@ describe('publishing from the review page', () => {
         const net = fakeNet(45831);
         const page = await openPage(t, net);
         assert.deepEqual(net.listened, [45831, 0]);
-        assert.match(printed.join(''), /^Port 45831 is held by another process, which is left alone; the review page uses a free port instead\.\nhttp:\/\/127\.0\.0\.1:4321\/\S+\n$/);
+        assert.match(printed.join(''), /^http:\/\/127\.0\.0\.1:4321\/\S+\nPort 45831 is held by another process, which is left alone; the review page uses a free port instead\.\n$/);
         assert.equal((await page.get()).status, 200);
-        await page.close();
+        await page.terminate();
       }, undefined, PORT_CONFIG);
     });
 
-    it('Close goes back to the index while other review pages are open and stops the server with the last one', async () => {
+    it('Close goes back to the index and the server keeps serving, also after the last open review is closed', async () => {
       await withReview(true, async (t) => {
         const net = fakeNet();
         const first = await openPage(t, net);
@@ -347,8 +347,10 @@ describe('publishing from the review page', () => {
         assert.equal(await t.fx.runtime.fs.exists(t.dir), true, 'Close deletes nothing');
         assert.equal(await exists(t, '.ambicode', 'reviews', OTHER, 'ledger.jsonl'), true);
         const last = await first.close();
-        assert.match(last.body!, /server has stopped/);
-        assert.equal(net.handler, null);
+        assert.deepEqual([last.status, last.headers!['location']], [303, '/']);
+        assert.notEqual(net.handler, null, 'closing the last open review leaves the server running');
+        assert.equal((await first.get()).status, 200, 'the closed review is still served');
+        await first.terminate();
       });
     });
 
@@ -371,13 +373,14 @@ describe('publishing from the review page', () => {
         assert.doesNotMatch(index, new RegExp(`href="/r/${CHECK_TASK}"`));
         assert.match(index, new RegExp(`href="/r/${OTHER}"`));
         assert.equal((await first.get()).status, 404, 'the deleted review has no page');
-        await second.close();
+        await second.terminate();
       });
     });
 
-    it('Delete is refused while a publish holds the lock, and needs the CSRF token', async () => {
+    it('Delete is refused while a publish holds the lock, and needs the CSRF token; deleting the last open review keeps the server', async () => {
       await withReview(true, async (t) => {
-        const page = await openPage(t);
+        const net = fakeNet();
+        const page = await openPage(t, net);
         assert.equal((await page.post('/delete', { csrf: 'wrong' })).status, 403);
         assert.equal(await t.fx.runtime.fs.exists(t.dir), true);
         await t.fx.runtime.fs.writeText(path.join(t.dir, 'publication.lock'), JSON.stringify({ pid: process.pid }));
@@ -386,8 +389,12 @@ describe('publishing from the review page', () => {
         assert.match(busy.body!, /A publication is running right now\. Nothing was deleted/);
         assert.equal(await t.fx.runtime.fs.exists(path.join(t.dir, 'ledger.jsonl')), true);
         await t.fx.runtime.fs.remove(path.join(t.dir, 'publication.lock'));
-        await page.close('/delete');
+        const removed = await page.close('/delete');
+        assert.deepEqual([removed.status, removed.headers!['location']], [303, '/']);
         assert.equal(await t.fx.runtime.fs.exists(t.dir), false);
+        assert.notEqual(net.handler, null, 'deleting the last open review leaves the server running');
+        assert.equal((await page.index()).status, 200, 'the index is still served');
+        await page.terminate();
       });
     });
 
@@ -399,12 +406,14 @@ describe('publishing from the review page', () => {
         const browser = { origin: 'null', 'sec-fetch-site': 'same-origin' };
         assert.equal((await page.post('/publish', { pick: '1', 'comment-1': 'one' }, browser)).status, 200);
         assert.equal((await page.post('/publish', { 'pick-req': '1', 'comment-req-1': 'note' }, browser)).status, 200);
-        assert.equal((await page.post('/delete', {}, browser)).status, 200, 'the last open review: the server stops');
+        assert.equal((await page.post('/delete', {}, browser)).status, 303);
         assert.equal(await t.fx.runtime.fs.exists(t.dir), false);
+        await page.terminate();
       }, requirements);
       await withReview(true, async (t) => {
         const page = await openPage(t);
-        assert.equal((await page.post('/close', {}, { origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 200);
+        assert.equal((await page.post('/close', {}, { origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 303);
+        await page.terminate();
       });
     });
 
@@ -418,11 +427,11 @@ describe('publishing from the review page', () => {
         assert.equal((await bare({ url: `/r/${CHECK_TASK}` })).status, 401);
         assert.equal((await bare({ method: 'POST', url: '/register', body: `task=${CHECK_TASK}` })).status, 403);
         assert.equal((await bare({ method: 'POST', url: `/r/${CHECK_TASK}/publish`, body: 'csrf=csrf-1&pick=1' })).status, 401);
-        const link = new URL(printed.join('').trim().split('\n').at(-1)!).pathname;
+        const link = new URL(printed.join('').trim().split('\n')[0]!).pathname;
         assert.equal((await bare({ url: link, headers: { host, 'sec-fetch-mode': 'no-cors' } })).status, 403, 'a prefetch does not open the link');
         assert.equal((await bare({ url: '/wrong-token-0123456789' })).status, 403, 'an unknown link is refused');
         assert.equal((await page.post('/publish', { pick: '1', csrf: 'wrong' })).status, 403);
-        await page.close();
+        await page.terminate();
       });
     });
   });

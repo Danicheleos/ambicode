@@ -68,7 +68,7 @@ git -C ${sq(bench)} archive --format=tar ${head} | tar xf -
 ${(extra.afterArchive ?? []).map((line) => `${line}\n`).join('')}${remove.length === 0 ? '' : `# Workspace files a case drops before the commit, in both arms.\nrm -f ${remove.map(sq).join(' ')}\n`}${(extra.beforeInit ?? []).map((line) => `${line}\n`).join('')}git init -q
 git add -A
 git -c user.name=eval -c user.email=eval@example.invalid commit -q -m bench
-${link}`;
+${(extra.afterCommit ?? []).map((line) => `${line}\n`).join('')}${link}`;
 }
 
 /** One map case's files for one arm, keyed below the arm's tree root. */

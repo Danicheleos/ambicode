@@ -198,25 +198,9 @@ describe('exitOf', () => {
   });
 });
 
-describe('checks.offer', () => {
-  const offerYaml = `${HEAD}  - id: offer\n    actor: human\n    when: checks.offer\n    gate: { question: Q, options: [run, skip], default: skip }\n  - id: end\n    actor: code\n    run: [h.a]\n`;
-  const baseline = (full: number): LedgerEntry => entry('baseline', { route: 'r1', full });
-  const offered = async (args: object, full: number): Promise<boolean> => {
-    const head = route('r1', { args });
-    return foldRoute(await def(offerYaml), buildChain([head, baseline(full)], head)).position?.id === 'offer';
-  };
-
-  it('every run with a full key is asked once, named iteration or not, headless included; no full key asks nothing', async () => {
-    assert.equal(await offered({ iteration: 2 }, 1), true);
-    assert.equal(await offered({}, 1), true, 'a route without a named iteration covers the whole project too');
-    assert.equal(await offered({ headless: true }, 1), true, 'headless prints it and takes the skip default');
-    assert.equal(await offered({}, 0), false);
-  });
-});
-
 describe('plan.tests', () => {
   const fileYaml = `${HEAD}  - id: tests\n    actor: code\n    when: plan.tests\n    run: [h.a]\n  - id: end\n    actor: code\n    run: [h.a]\n`;
-  const baseline = (tests: number): LedgerEntry => entry('baseline', { route: 'r1', runnable: 2, full: 1, tests });
+  const baseline = (tests: number): LedgerEntry => entry('baseline', { route: 'r1', runnable: 2, tests });
   const start = (planPath: string | null): LedgerEntry => entry('step', { route: 'r1', step: 'start', actor: 'code', status: 'completed', planPath });
   const position = async (...rest: LedgerEntry[]): Promise<string | undefined> => {
     const head = route('r1');
@@ -227,7 +211,7 @@ describe('plan.tests', () => {
     assert.equal(await position(start('plan.md'), baseline(1)), 'tests');
     assert.equal(await position(start(null), baseline(1)), 'end', 'no plan: the implementer writes the tests');
     assert.equal(await position(baseline(1)), 'end', 'no start recorded: no plan');
-    assert.equal(await position(start('plan.md'), baseline(0)), 'end', 'runnable 2, full 1, but no key marked tests: a lint key with a file form is not a test runner');
+    assert.equal(await position(start('plan.md'), baseline(0)), 'end', 'runnable 2, but no key marked tests: a lint key with a file form is not a test runner');
     assert.equal(await position(start('plan.md')), 'end', 'no baseline recorded: nothing to run');
   });
 });

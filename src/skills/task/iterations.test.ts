@@ -55,7 +55,7 @@ describe('task route: the iteration loop', { concurrency: 4 }, () => {
       assert.equal((await t.review([])).position, 'complete');
       assert.equal((await routes(t)).length, 1, 'no second route');
       assert.equal((await t.kinds('review')).filter((entry) => entry['stage'] === 'recorded').length, 1);
-      assert.deepEqual(await gates(t), ['checks-offer'], 'no review question, no next-offer; the full key is asked once');
+      assert.deepEqual(await gates(t), [], 'no review question, no next-offer, no checks question');
       assert.deepEqual((await t.kinds('exit')).map((entry) => entry['reason']), ['done'], 'the route ends at its review');
       assert.deepEqual([...doneIterations(await entriesOf(t))], [1, 2], 'a done exit marks every covered iteration');
       await t.start({ plan: PLAN, text: TEXT });
@@ -97,7 +97,7 @@ describe('task route: the iteration loop', { concurrency: 4 }, () => {
       assert.equal((await t.review([])).position, 'complete');
       await stop(t);
       assert.equal((await routes(t)).length, 1);
-      assert.deepEqual(await gates(t), ['checks-offer']);
+      assert.deepEqual(await gates(t), []);
       assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
     });
   });

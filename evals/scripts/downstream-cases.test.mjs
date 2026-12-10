@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { downstreamCaseName, downstreamMetrics, downstreamTruth, isDownstreamCase, writeDownstream } from './downstream-cases.mjs';
+import { downstreamCaseName, downstreamMetrics, downstreamTruth, isDownstreamCase, scaffold, writeDownstream } from './downstream-cases.mjs';
 
 const HEAD = 'a'.repeat(40);
 
@@ -64,6 +64,18 @@ describe('downstream cases', () => {
       assert.ok(script.includes("bench'\\''s repo'"), 'a quote in the bench path is escaped');
       assert.doesNotMatch(script, /git clone|mkdir repo|-C repo|cd repo/);
     }
+  });
+
+  it('extra.afterCommit lines follow the bench commit line, before the plugin arm\'s config copy; afterArchive stays before git init', () => {
+    const extra = { afterArchive: ['echo archived'], afterCommit: ['# the change', 'git apply change.patch'] };
+    for (const arm of [true, false]) {
+      const script = scaffold({ bench: '/b', head: HEAD, material: '/m', extra }, arm);
+      const at = (text) => script.indexOf(text);
+      assert.ok(at('echo archived') < at('git init -q') && at('git init -q') < at('commit -q -m bench'));
+      assert.ok(at('commit -q -m bench\n# the change\ngit apply change.patch\n') > 0, 'the lines sit right after the commit line');
+      if (arm) assert.ok(at('git apply change.patch') < at('cp -R \'/m/.ambicode\''));
+    }
+    assert.doesNotMatch(scaffold({ bench: '/b', head: HEAD }, false), /git apply|# the change/);
   });
 
   it('truth.json is the file-level truth read from the Files section, found again by case name', () => {

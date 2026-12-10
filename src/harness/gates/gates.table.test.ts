@@ -17,19 +17,11 @@ steps:
   - id: after
     actor: model
     instruction: "After."
-  - id: review-run
-    actor: model
-    instruction: "Review."
-  - id: brief
-    actor: model
-    instruction: "Review again."
 `;
 
 const VALUES: Record<string, Record<string, string[]>> = {
   'requirements-not-captured-twice': {},
   'check-only-unauthorized': { key: ['unit'], files: ['src/a.ts'] },
-  'checks-again': { key: ['app/unit'] },
-  'review-again': {},
   'plan-unaccepted': {},
   'decision:db-choice': {},
 };
@@ -152,9 +144,9 @@ describe('gate table: every registry gate', () => {
   it('03-G14: a non-offered answer is declined, not bound', async () => {
     const t = await table();
     try {
-      const { task } = await t.begin('review-again');
-      const print = await t.lastPrint(task, 'review-again');
-      await t.hook(task, 'review-again', 'other', print.id);
+      const { task } = await t.begin('check-only-unauthorized');
+      const print = await t.lastPrint(task, 'check-only-unauthorized');
+      await t.hook(task, 'check-only-unauthorized', 'other', print.id);
       assert.equal((await t.fx.kinds(task, 'declined')).at(-1)!['reason'], 'option-not-offered');
       assert.equal((await t.fx.kinds(task, 'acceptance')).length, 0);
     } finally {

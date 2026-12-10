@@ -65,7 +65,7 @@ const schemas = [
     const required = { drafts: ['path', 'contentHash', 'drafts', 'errors'], apply: ['packs'] }[value.stage as string] ?? ['packs', 'rules', 'bytes'];
     for (const field of required) if ((value as Record<string, unknown>)[field] === undefined) context.addIssue({ code: 'custom', path: [field], message: `required for stage ${value.stage}` });
   }),
-  entry('baseline', { head: text.nullable(), dirty: z.array(z.object({ path: text, hash: text.nullable() })), runnable: count.optional(), full: count.optional(), tests: count.optional(), tree: text.optional() }),
+  entry('baseline', { head: text.nullable(), dirty: z.array(z.object({ path: text, hash: text.nullable() })), runnable: count.optional(), tests: count.optional(), tree: text.optional() }),
   entry('check', {
     key: text, files: z.array(text), exit: z.number().int(), phase: z.enum(['red', 'green']),
     output: text, bytes: count, ms: z.number(), mutations: z.unknown().optional(),

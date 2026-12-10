@@ -209,13 +209,13 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
     return null;
   }
 
-  async function failure(run: Run, step: StepDef, result: { code: string; message: string; recoverable: boolean; revise?: { args: Readonly<Record<string, readonly string[]>> } }): Promise<Part | null> {
+  async function failure(run: Run, step: StepDef, result: { code: string; message: string; recoverable: boolean; revise?: { args: Readonly<Record<string, readonly string[]>> }; record?: Readonly<Record<string, unknown>> }): Promise<Part | null> {
     // A crash is not a result to record under `onFail: record`: the step has produced nothing, so it would run again forever.
     const record = step.onFail === 'record' && result.recoverable;
     const onFail = step.onFail === 'record' ? null : step.onFail;
     // A failure that names no findings still tells the model why it is back: a bare repeat of the step left it with nothing to act on.
     const args = onFail === null ? {} : { ...onFail.args, ...(result.revise?.args ?? { [step.id]: [result.message] }) };
-    await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'failed', cause: run.cause, code: result.code, message: result.message, ...(onFail === null ? {} : { revise: args }), ...(record ? { recorded: true } : {}) });
+    await append(run, { ...result.record, kind: 'step', step: step.id, actor: 'code', status: 'failed', cause: run.cause, code: result.code, message: result.message, ...(onFail === null ? {} : { revise: args }), ...(record ? { recorded: true } : {}) });
     if (record) {
       await append(run, { kind: 'step', step: step.id, actor: 'code', status: 'completed', cause: run.cause, failed: true });
       return null;
@@ -346,8 +346,10 @@ export function createExecutor(scope: EngineScope): { execute(run: Run): Promise
         continue;
       }
       if (step.actor === 'code') {
-        if (run.deliverOnly) {
-          const header = stepHeader({ skill: run.def.skill, task: run.task, step: step.id, position: step.index + 1, total: run.def.steps.length, now: `Step ${step.id} has not run yet.`, then: `${cli} route next --task ${run.task}`, route: routeLine(fold, step.id) });
+        // A deferred step is too slow for the hook (Claude Code cancels a prompt hook at 30 s): the model's `route next` runs it.
+        const deferred = step.defer && run.channel === 'hook';
+        if (run.deliverOnly || deferred) {
+          const header = stepHeader({ skill: run.def.skill, task: run.task, step: step.id, position: step.index + 1, total: run.def.steps.length, now: deferred ? `Step ${step.id} runs when you call route next; do nothing else first.` : `Step ${step.id} has not run yet.`, then: `${cli} route next --task ${run.task}`, route: routeLine(fold, step.id) });
           return partOf(run, step, header, '');
         }
         const part = await runCode(run, step, fold);

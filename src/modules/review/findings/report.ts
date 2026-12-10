@@ -1,9 +1,9 @@
+import { didNotStart } from '#modules/checks/run/check-command';
 import type { Finding, FindingLocation, RecordedCheck, ReviewResult } from '#types/modules/review';
 
-/**
- * The last part, what was not covered, is not optional: a result without it reads
- * like a clean bill of health.
- */
+/** The report's section numbers; every heading and every "see section N" in a note or a status reason reads from here. */
+export const SECTION_NUMBERS = { reviewed: 1, findings: 2, verification: 3, omissions: 4 } as const;
+
 interface ReportOptions {
   result: ReviewResult;
   resultPath: string;
@@ -13,17 +13,18 @@ interface ReportOptions {
 
 export function renderReport(options: ReportOptions): string {
   const { result } = options;
-  return [...whatWasReviewed(options), '', ...findings(result, options.compact === true), '', ...verification(result), '', ...uncovered(result, options.compact === true)].join('\n');
+  const assessment = result.assessment === null ? [] : ['Assessment', ...result.assessment.split('\n').map((line) => `   ${line}`), ''];
+  return [...whatWasReviewed(options), '', ...assessment, ...findings(result, options.compact === true), '', ...verification(result), '', ...uncovered(result, options.compact === true)].join('\n');
 }
 
 function whatWasReviewed(options: ReportOptions): string[] {
   const { result } = options;
   const lines = [
-    '1. WHAT WAS REVIEWED',
+    `${SECTION_NUMBERS.reviewed}. WHAT WAS REVIEWED`,
     `   review      ${result.reviewId}  (${result.status}${result.statusReason === null ? '' : `: ${result.statusReason}`})`,
     `   mode        ${result.requirementMode}`,
     `   target      ${result.target.kind} (${result.target.snapshotId})`,
-    `   measured    ${result.inputs.changedFiles} file(s), ${result.inputs.changedLines} line(s), ${result.inputs.contextBytes} model-input byte(s)`,
+    `   measured    ${result.inputs.changedFiles} file(s), ${result.inputs.changedLines} line(s), ${result.inputs.contextBytes} patch and requirement byte(s)`,
     `   result      ${options.resultPath}`,
   ];
 
@@ -43,6 +44,7 @@ function whatWasReviewed(options: ReportOptions): string[] {
   } else {
     lines.push('   requirements  none supplied; this is a quality review');
   }
+  for (const row of result.files) lines.push(`   ${row.path}: compared ${row.compared.length === 0 ? '(none)' : row.compared.join(', ')} (the reviewer's account)${row.note === '' ? '' : ` — ${row.note}`}`);
   return lines;
 }
 
@@ -57,15 +59,19 @@ export function emptyFindingsNotice(result: ReviewResult): string[] | null {
 /** `path:line` of a location, on the side it names. */
 export const placeLabel = (location: FindingLocation): string => `${(location.side === 'new' ? location.newPath : location.oldPath) ?? '(no path)'}:${location.line}`;
 
-export function findingPath(finding: Finding): string {
+function findingPath(finding: Finding): string {
   return (finding.location.side === 'new' ? finding.location.newPath : finding.location.oldPath) ?? '';
 }
 
+/** `path:line` of a finding, or `path whole file` when the reviewer gave no line. */
+export const findingPlace = (finding: Finding): string => `${findingPath(finding)}${finding.scope === 'file' ? ' whole file' : `:${finding.location.line}`}`;
+
 export function checkLine(check: RecordedCheck): string {
-  return `${check.key} ${check.phase}: exit ${check.exit}${check.files.length === 0 ? '' : `  on: ${check.files.join(' ')}`}${check.exit === 0 ? '' : '  FAILED'}`;
+  const files = check.files.length === 0 ? '' : `  on: ${check.files.join(' ')}`;
+  return didNotStart(check.exit) ? `${check.key}: did not start (exit ${check.exit})${files}` : `${check.key}: exit ${check.exit}${files}${check.exit === 0 ? '' : '  FAILED'}`;
 }
 
-/** What a reader must act on: the omissions the producers marked `attention` and the findings the validator rejected for their location. */
+/** What a reader must act on: the omissions the producers marked `attention` and the items of the reviewer's answer the validator dropped (a malformed finding, files row or requirement row, a bad location). */
 export function attentionNotes(result: ReviewResult): string[] {
   return [...result.omissions.filter((omission) => omission.kind === 'attention').map((omission) => omission.text), ...(result.reviewer?.rejections ?? [])];
 }
@@ -78,7 +84,7 @@ export function scopeNotes(result: ReviewResult): string[] {
 export const POINT_LABEL = { covered: 'covered', 'cannot-verify': 'cannot verify from the diff', missed: 'missed' } as const;
 
 function findings(result: ReviewResult, compact: boolean): string[] {
-  const lines = ['2. FINDINGS'];
+  const lines = [`${SECTION_NUMBERS.findings}. FINDINGS`];
   const notice = emptyFindingsNotice(result);
   if (notice !== null) return [...lines, ...notice.map((line) => `   ${line}`)];
 
@@ -86,7 +92,7 @@ function findings(result: ReviewResult, compact: boolean): string[] {
     lines.push(
       '',
       `   [risk: ${finding.risk} · confidence: ${finding.confidence}] ${finding.category}  ${finding.id}`,
-      `   ${findingPath(finding)}:${finding.location.line} (${finding.location.side})`,
+      `   ${findingPlace(finding)} (${finding.location.side})`,
     );
     if (!compact) for (const line of finding.evidence.split('\n')) if (line !== '') lines.push(`     | ${line}`);
     lines.push(`   Problem:    ${finding.problem}`, `   Impact:     ${finding.impact}`, `   Confidence: ${finding.confidence} — ${finding.confidenceReason}`);
@@ -103,7 +109,7 @@ function findings(result: ReviewResult, compact: boolean): string[] {
 }
 
 function verification(result: ReviewResult): string[] {
-  const lines = ['3. CHECKS AND VERIFICATION EVIDENCE'];
+  const lines = [`${SECTION_NUMBERS.verification}. CHECKS AND VERIFICATION EVIDENCE`];
   if (result.checks.length === 0) {
     lines.push('   No check recorded for this task. Nothing was verified by execution: that is a gap, not a pass.');
   }
@@ -113,8 +119,12 @@ function verification(result: ReviewResult): string[] {
   return lines;
 }
 
+/**
+ * The last part, what was not covered, is not optional: a result without it reads
+ * like a clean bill of health.
+ */
 function uncovered(result: ReviewResult, compact: boolean): string[] {
-  const lines = ['4. OMISSIONS, UNCERTAINTY AND UNAVAILABLE COVERAGE'];
+  const lines = [`${SECTION_NUMBERS.omissions}. OMISSIONS, UNCERTAINTY AND UNAVAILABLE COVERAGE`];
   if (result.requirements.length > 0) {
     lines.push('   requirements');
     for (const source of result.requirements) {
@@ -125,6 +135,7 @@ function uncovered(result: ReviewResult, compact: boolean): string[] {
   }
   const attention = attentionNotes(result);
   lines.push('   needs attention');
+  if (result.reviewer?.rejectedFindingsRef != null) lines.push(`     - the findings the validator dropped are kept whole in ${result.reviewer.rejectedFindingsRef}: needs a manual check`);
   for (const note of attention) lines.push(`     - ${note}`);
   if (attention.length === 0) lines.push('     - (none recorded)');
   const scope = scopeNotes(result);

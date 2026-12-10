@@ -147,3 +147,9 @@ test('a model step may delegate its work to a file; any other actor refuses a wo
   await refuses(t, `${BASE.head}${BASE.code}    work: Rules.\n`, /step ground\.work: only a model step delegates work; this is code/);
   await refuses(t, `${BASE.head}${BASE.model}    work: file:routes/demo/missing.md\n`, /step read\.work: file:routes\/demo\/missing\.md cannot be read/);
 });
+
+test('defer is allowed on a code step only', async (t) => {
+  const { routes } = await validateRouteFiles(await root(t, { 'routes/demo/demo.yaml': `${BASE.head}${BASE.code}    defer: true\n` }), { handlers: HANDLERS });
+  assert.equal(routes[0]!.steps[0]!.defer, true);
+  await refuses(t, `${BASE.head}${BASE.model}    defer: true\n`, /step read\.defer: only a code step can be deferred; this is model/);
+});

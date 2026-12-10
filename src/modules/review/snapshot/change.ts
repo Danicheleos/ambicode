@@ -36,7 +36,7 @@ export function enforceReviewInputLimits(measured: MeasuredInput, limits: Ambico
   if (limits.maxChangedLines !== null && measured.changedLines > limits.maxChangedLines) exceeded.push(`changed lines: ${measured.changedLines}, limit ${limits.maxChangedLines} (skills.review.maxChangedLines)`);
   if (limits.maxContextBytes !== null && measured.contextBytes > limits.maxContextBytes) {
     exceeded.push(
-      `model input: ${measured.contextBytes} bytes, limit ${limits.maxContextBytes} (skills.review.maxContextBytes)`,
+      `patch and requirement bytes: ${measured.contextBytes}, limit ${limits.maxContextBytes} (skills.review.maxContextBytes)`,
       'measured components:',
       `  patch: ${measured.patchBytes} bytes`,
       `  requirement content: ${measured.requirementBytes} bytes`,

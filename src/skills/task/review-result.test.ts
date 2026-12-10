@@ -4,6 +4,7 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { taskFixture } from '#testing/fixtures/task-fixture';
 import { gapsOf } from '#modules/evidence/report/report';
+import { CHECK_CONFIG } from '#testing/fixtures/check-fixture';
 
 type Fixture = Awaited<ReturnType<typeof taskFixture>>;
 
@@ -26,13 +27,12 @@ describe('task review.evaluate: a result file that cannot be read is a failed re
     ['a JSON that is not a review result', '{"ok": true}', /not a review result/],
     ['a result file that is not there', null, /ENOENT/],
   ] as const) {
-    it(`${label}: the route ends blocked, the review is failed with its cause, and the report lists the gap`, async () => {
+    it(`${label}: the route ends done, the review is failed with its cause, and the report lists the gap`, async () => {
       const t = await taskFixture();
       try {
         await reviewed(t, body);
         const [exit] = await t.kinds('exit');
-        assert.equal(exit?.['reason'], 'blocked');
-        assert.match(String(exit?.['detail']), /independent review failed/);
+        assert.equal(exit?.['reason'], 'done');
         const failed = (await t.kinds('review')).at(-1)!;
         assert.equal(failed['status'], 'error');
         assert.equal(failed['reviewId'], (await t.kinds('review')).find((entry) => entry['stage'] === 'pending')!['reviewId']);
@@ -43,4 +43,21 @@ describe('task review.evaluate: a result file that cannot be read is a failed re
       }
     });
   }
+});
+
+describe('task review pin: a change over the review input limit', () => {
+  it('skips the review with a Not verified gap naming the reason; the route goes on to its report and ends done', async () => {
+    const config = CHECK_CONFIG.split('\n').filter((line) => !/^\s+e2e:/.test(line)).join('\n').replace('maxChangedLines: 2000', 'maxChangedLines: 1');
+    const t = await taskFixture({ config });
+    try {
+      await t.start({ text: 'fix `total` for an empty list iteration 1' });
+      await t.edit();
+      await t.check('green', null);
+      assert.deepEqual((await t.kinds('exit')).map((exit) => exit['reason']), ['done']);
+      assert.deepEqual(await t.kinds('review'), [], 'no review was pinned or recorded');
+      assert.match(gapsOf(await t.ledger()).join('\n'), /larger than the configured input limits[^\n]*changed lines: 2, limit 1 \(skills\.review\.maxChangedLines\)/);
+    } finally {
+      await t.fx.dispose();
+    }
+  });
 });

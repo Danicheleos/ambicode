@@ -1,6 +1,6 @@
 // Offline grading of archived review runs (eval-archive/review-runs/<arm>/<stamp>/<case>-<n>/, see context.mjs recordReviewRun).
-// The regex graders of review-cases.mjs stay as the harness's fast signal; this script re-reads the same runs with a model that
-// matches each finding of the review to the known issues, so a remark that merely mentions a test is not credited to a tests issue.
+// A model matches each finding of the review to the known issues of review-cases.mjs, so a remark that merely mentions a test is not
+// credited to a tests issue; the metrics are recall per case and category and the findings outside the known issues.
 //   node evals/scripts/review-regrade.mjs <run dir | <arm>/<stamp> dir | stamp>... [--votes 5] [--budget 3] [--out dir]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -170,8 +170,6 @@ export function markdown({ model, runs, summary, cost }) {
   for (const c of summary.perCase) lines.push(row([c.key, c.runs, c.recallMain ?? '-', c.recallAll ?? '-', c.outsideReal, c.arguable, c.falseFindings]));
   lines.push('', row(['arm/category', 'found', 'total', 'recall']), row(['---', '---', '---', '---']));
   for (const c of summary.perCategory) lines.push(row([c.key, c.found, c.total, c.recall.toFixed(2)]));
-  const disagreements = runs.flatMap((run) => run.comparison.filter((c) => c.regex !== c.matcher).map((c) => `${run.arm}/${run.case}-${run.n} ${c.id}: regex ${c.regex ? 'found' : 'missed'}, matcher ${c.matcher ? 'found' : 'missed'}`));
-  lines.push('', `Regex vs matcher: ${disagreements.length === 0 ? 'no disagreement' : `${disagreements.length} disagreement(s)`}`, ...disagreements.map((d) => `- ${d}`));
   return `${lines.join('\n')}\n`;
 }
 
@@ -246,13 +244,6 @@ export function fixtureDiff(name) {
   return diff;
 }
 
-/** The regex grader of the harness for one issue, read from the generated case. */
-export function regexVerdict(name, id, text, root = ROOT) {
-  const file = path.join(root, 'evals', caseDir('cases', name), 'graders', `found-${id}.md`);
-  const pattern = readFileSync(file, 'utf8').match(/pattern: '(.*)'\n/s)?.[1]?.replace(/''/g, "'");
-  return pattern !== undefined && new RegExp(pattern).test(text);
-}
-
 /** `{dir, case, n, arm, stamp, report, finalMessage}` of one archived run. */
 export function readRecord(dir) {
   const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8'));
@@ -281,9 +272,7 @@ export function regradeRun(record, { run, votes = VOTES, diffOf = fixtureDiff })
   const { source, findings, invalid } = findingsOf(record, run);
   const { matched, votes: raw } = matchFindings({ diff: record.diff ?? diffOf(record.case), issues, findings, run, votes });
   const metrics = runMetrics(issues, matched);
-  const regexText = record.arm === 'plugin' ? (record.report ?? '') : (record.finalMessage ?? '');
-  const comparison = issues.map((issue) => ({ id: issue.id, regex: regexVerdict(record.case, issue.id, regexText), matcher: metrics.foundIds.includes(issue.id) }));
-  return { case: record.case, n: record.n, arm: record.arm, stamp: record.stamp, source, invalidEnumeration: invalid === true, findings: matched, votes: raw, metrics, comparison };
+  return { case: record.case, n: record.n, arm: record.arm, stamp: record.stamp, source, invalidEnumeration: invalid === true, findings: matched, votes: raw, metrics };
 }
 
 function main(argv) {

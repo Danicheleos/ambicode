@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { reviewRouteFixture } from '#testing/fixtures/review-route-fixture';
 import { FakeProcessRunner } from '#testing/fakes/fake-process-runner';
@@ -13,8 +13,12 @@ const MR_JSON = JSON.stringify({ title: 'T', description: 'D', diff_refs: { base
 type Fixture = Awaited<ReturnType<typeof reviewRouteFixture>>;
 
 /** The standalone start: no `--task`, so the route names its own folder. */
-const startUnnamed = (t: Fixture, input: Partial<StartInput> = {}) =>
-  t.fx.engine.start({ skill: 'review', text: '', requirements: [], cwd: t.fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: t.fx.scratchpad, ...input });
+const startUnnamed = async (t: Fixture, input: Partial<StartInput> = {}) => {
+  let message = await t.fx.engine.start({ skill: 'review', text: '', requirements: [], cwd: t.fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: t.fx.scratchpad, ...input });
+  // The hook launch stops before the deferred `mr-fetch` and `brief`; the model's `route next` runs each.
+  for (const step of ['mr-fetch', 'brief']) if (message.position === step) message = await t.fx.engine.advance({ task: message.task, cause: 'route-next', scratchpadDir: t.fx.scratchpad });
+  return message;
+};
 const runs = async (t: Fixture): Promise<string[]> => readdir(path.join(t.fx.repo.root, '.ambicode', 'reviews')).catch(() => []);
 
 function glabFake(t: Fixture): FakeProcessRunner {
@@ -23,6 +27,35 @@ function glabFake(t: Fixture): FakeProcessRunner {
   t.fx.runtime.runner = { run: (request) => (request.argv[0] === 'glab' ? fake.run(request) : real.run(request)) };
   return fake;
 }
+
+describe('a standalone review with nothing to review', () => {
+  it('ends at once with no question and leaves no review folder behind', async () => {
+    const t = await reviewRouteFixture({ dirty: false });
+    try {
+      const message = await t.fx.engine.start({ skill: 'review', text: '', requirements: [], cwd: t.fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: t.fx.scratchpad });
+      assert.equal(message.position, 'complete', 'the route ended: no estimate question is open');
+      assert.match(message.text, /nothing-to-review/);
+      assert.deepEqual(await runs(t), []);
+    } finally {
+      await t.fx.dispose();
+    }
+  });
+});
+
+describe('a standalone review with nothing to review, in a folder that was already there', () => {
+  it('keeps the folder and its files: only a folder this start created is removed', async () => {
+    const t = await reviewRouteFixture({ dirty: false });
+    try {
+      const keep = path.join(t.fx.repo.root, '.ambicode', 'reviews', 'local-20261005-1000', 'keep.txt');
+      await mkdir(path.dirname(keep), { recursive: true });
+      await writeFile(keep, 'mine\n');
+      await t.fx.engine.start({ skill: 'review', text: '', requirements: [], cwd: t.fx.repo.root, session: SESSION_A, channel: 'hook', scratchpadDir: t.fx.scratchpad });
+      assert.equal(await readFile(keep, 'utf8'), 'mine\n');
+    } finally {
+      await t.fx.dispose();
+    }
+  });
+});
 
 describe('standalone review folder names', () => {
   it('a working-tree review is local-<date>-<time> from the runtime clock', async () => {
@@ -39,6 +72,7 @@ describe('standalone review folder names', () => {
     const t = await reviewRouteFixture();
     try {
       await t.fx.repo.run(['git', 'checkout', '-q', '-b', 'feature/ORD-17_retry']);
+      await t.fx.repo.commitAll('the branch change');
       await startUnnamed(t, { target: { branch: true, base: 'main', mr: null } });
       assert.deepEqual(await runs(t), ['branch-feature-ord-17_retry']);
     } finally {

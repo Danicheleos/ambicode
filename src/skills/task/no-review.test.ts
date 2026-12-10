@@ -41,17 +41,15 @@ describe('task --no-review', () => {
     });
   });
 
-  it('with the flag no review runs and no fix round opens, whether or not an iteration is named, and the report lists the gap', async () => {
+  it('(g) with the flag no review runs and no fix round opens, whether or not an iteration is named, and the report lists the gap review skipped (--no-review)', async () => {
     for (const text of [UNNAMED, NAMED]) {
       await withTask(async (t) => {
         await t.start({ text, noReview: true });
         await t.edit();
-        let after = await t.check('green', null);
-        // A named iteration still asks about the full checks, which is not the review.
-        if (after.position === 'checks-offer') after = await t.hook('checks-offer', 'skip — verification incomplete');
+        const after = await t.check('green', null);
         assert.equal(after.position, 'complete', text);
         assert.equal((await t.kinds('review')).length, 0);
-        assert.ok((await t.kinds('gate')).every((entry) => entry['gate'] === 'checks-offer'), 'only the full-checks question is raised');
+        assert.deepEqual(await t.kinds('gate'), [], 'no question is raised');
         const left = await skipped(t);
         for (const step of ['brief', 'review-agent', 'review-record', 'review-run', 'fix']) assert.ok(left.includes(step), `${step} skipped: ${left.join(' ')}`);
         assert.ok(gapsOf(await t.ledger()).includes(GAP), gapsOf(await t.ledger()).join('|'));
@@ -64,9 +62,7 @@ describe('task --no-review', () => {
     await withTask(async (t) => {
       await t.start({ text: NAMED, noReview: true });
       await t.edit();
-      let after = await t.check('green', null);
-      if (after.position === 'checks-offer') after = await t.hook('checks-offer', 'skip — verification incomplete');
-      assert.equal(after.position, 'complete');
+      assert.equal((await t.check('green', null)).position, 'complete');
       assert.ok(!(await skipped(t)).includes('scope-checks'), 'scope-checks is not skipped');
       assert.ok((await t.kinds('step')).some((entry) => entry['step'] === 'scope-checks' && entry['status'] === 'completed'), 'scope-checks ran');
     });

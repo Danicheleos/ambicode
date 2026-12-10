@@ -139,6 +139,8 @@ export async function assembleBundle(options: AssembleOptions): Promise<ReviewBu
       return { oldPath: file.oldPath, newPath: file.newPath, changeKind: file.changeKind, addedLines: file.addedLines, removedLines: file.removedLines, exclusionReason: reason === null ? null : describeExclusion(reason), exclusionCode: reason };
     }),
     findings: [],
+    files: [],
+    assessment: null,
     requirementCoverage: [],
     omissions: [
       ...[

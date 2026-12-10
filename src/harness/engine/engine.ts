@@ -192,6 +192,7 @@ export function createEngine(deps: EngineDeps): Engine {
 
     // Only a route the user typed replaces the session's others. A CLI start is what each parallel subagent of one session does,
     // and ending its siblings (or waiting on a lock they hold through a slow step) made 4 of 5 parallel reviews fail ledger-busy.
+    const existed = await rt.fs.exists(dir.root);
     const result = await withLedgerLock(rt.fs, dir.root, now, async (ledger): Promise<{ message: StepMessage; run: Run; part: Part }> => {
       const entries = entriesOf(slug, await ledger.read());
       const closed = await interrupt(dir, ledger, entries, false, input.session);
@@ -247,7 +248,19 @@ export function createEngine(deps: EngineDeps): Engine {
         });
       }
     }
-    return closedOthers.length === 0 ? result.message : addNotes(rt.fs, result.message, dir, closedOthers);
+    const message = closedOthers.length === 0 ? result.message : await addNotes(rt.fs, result.message, dir, closedOthers);
+    // A start that created the folder and ended on a step recording `discard` (a review with nothing to review) leaves no folder: the message goes inline, its file would be gone.
+    if (existed || !chainOf(result.run).entries.some((entry) => entry.kind === 'step' && entry['discard'] === true)) return message;
+    const inline = message.file === null ? message.text : (await rt.fs.readText(message.file)).replace(/^<!--.*-->\n/, '').trimEnd();
+    // Removed under the lock and only while every entry is this route's: a second start that wrote into the folder meanwhile keeps it.
+    const headId = result.run.head.id;
+    const removed = await withLedgerLock(rt.fs, dir.root, now, async (ledger) => {
+      const read = await ledger.read();
+      if (read.state !== 'ok' || !read.entries.every((entry) => entry.id === headId || entry['route'] === headId)) return false;
+      await rt.fs.remove(dir.root);
+      return true;
+    });
+    return removed ? { ...message, text: inline, file: null } : message;
   }
 
   // ---------------------------------------------------------------- advance

@@ -1,6 +1,7 @@
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { attention } from '#modules/review/omission';
-import { ReviewResult, ReviewerOutput } from '#types/modules/review';
+import { ReviewResult, ReviewerFinding, ReviewerOutput } from '#types/modules/review';
 import { MAX_SNAPSHOT_FILE_BYTES } from '#types/defaults';
 import { openWorkspace } from '#modules/config/workspace';
 import { combineDiff } from '#platform/git/diff';
@@ -14,6 +15,7 @@ import type { LedgerEntry } from '#types/modules/evidence';
 /** The subagent's answer is a fenced block, the last one that parses winning; a bare object is accepted so a replay by hand works. */
 const FENCE = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g;
 const REJECTED_FILE = 'rejected-output.txt';
+const REJECTED_FINDINGS_FILE = 'rejected-findings.json';
 /** Where the reviewer's Write tool puts its answer, in the review folder; the guard's reviewer rule and the brief script name the same file. */
 export const ANSWER_FILE = 'answer.json';
 
@@ -46,8 +48,9 @@ function parseOutput(raw: string): { ok: true; output: ReviewerOutput } | { ok: 
 async function checkoutText(runtime: Runtime, result: ReviewResult, output: ReviewerOutput): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   if (result.target.diffOnly !== undefined) return found;
-  for (const finding of output.findings) {
-    const name = finding.location.side === 'new' ? finding.location.newPath : null;
+  for (const row of output.findings) {
+    const finding = ReviewerFinding.safeParse(row);
+    const name = finding.success && finding.data.location.side === 'new' ? finding.data.location.newPath : null;
     if (name === null || found.has(name)) continue;
     const absolute = path.join(result.target.repositoryRoot, name);
     try {
@@ -67,16 +70,20 @@ export async function recordReviewerAnswer(runtime: Runtime, input: { pending: L
   const resultPath = path.join(workspace.repositoryRoot, String(pending['result']));
   const reviewDirectory = path.dirname(resultPath);
   const raw = input.answer?.trim() ? input.answer : null;
-  const parsedResult = ReviewResult.safeParse(JSON.parse(await runtime.fs.readText(resultPath)));
+  let parsedResult: ReturnType<typeof ReviewResult.safeParse>;
+  try {
+    parsedResult = ReviewResult.safeParse(JSON.parse(await runtime.fs.readText(resultPath)));
+  } catch (cause) {
+    throw new AmbicodeError('review-unreadable', `${resultPath} cannot be read: ${messageOf(cause)}`, { cause });
+  }
   if (!parsedResult.success) throw new AmbicodeError('review-unreadable', `${resultPath} is not a review result.`, { details: [parsedResult.error.issues[0]?.message ?? ''] });
   const result = parsedResult.data;
   // The one staging of the review's rules is both what the brief carries and what a finding may cite; its error diagnostics keep the result partial without stopping the reviewer.
   const policyIds = (input.policy?.['ids'] as string[] | undefined) ?? [];
   result.omissions.push(...((input.policy?.['problems'] as string[] | undefined) ?? []).map(attention));
-  const config = workspace.config.skills.review;
 
   const run = {
-    status: 'ok' as 'ok' | 'failed', rejections: [] as string[], detail: null as string | null, rejectedOutputRef: null as string | null, at: runtime.clock.now().toISOString(),
+    status: 'ok' as 'ok' | 'failed', rejections: [] as string[], detail: null as string | null, rejectedOutputRef: null as string | null, rejectedFindingsRef: null as string | null, at: runtime.clock.now().toISOString(),
   };
   let ok = true;
   const answer = raw === null ? { ok: false as const, reason: `the reviewer wrote no ${ANSWER_FILE}` } : parseOutput(raw);
@@ -89,20 +96,26 @@ export async function recordReviewerAnswer(runtime: Runtime, input: { pending: L
     const reviewable = result.changedFiles.filter((file) => file.exclusionReason === null);
     const files = combineDiff(reviewable.map((file) => ({ oldPath: file.oldPath, newPath: file.newPath, changeKind: file.changeKind, oldMode: '', newMode: '' })), await runtime.fs.readText(path.join(reviewDirectory, 'changed.diff')));
     const validated = validateFindings({
-      output: answer.output, files, snapshotText: await checkoutText(runtime, result, answer.output), maxFindings: config.maxFindings,
+      output: answer.output, files, excluded: result.changedFiles.filter((file) => file.exclusionReason !== null).map((file) => file.newPath ?? file.oldPath ?? ''), snapshotText: await checkoutText(runtime, result, answer.output),
       knownRuleIds: new Set(policyIds), knownRequirementIds: new Set(result.requirements.map((source) => source.id)),
     });
+    if (validated.rejectedFindings.length > 0) {
+      run.rejectedFindingsRef = REJECTED_FINDINGS_FILE;
+      await runtime.fs.writeText(path.join(reviewDirectory, REJECTED_FINDINGS_FILE), `${JSON.stringify(validated.rejectedFindings, null, 2)}\n`);
+    }
     if (validated.kind === 'invalid') {
       ok = false;
       run.rejections = validated.rejections;
       run.detail = `invalid-output: ${validated.reason}`;
     } else {
       result.findings = validated.findings;
+      result.files = validated.files;
+      result.assessment = answer.output.assessment ?? null;
       // Listed in Part 4 beside the omissions; applyStatus keeps the review partial while any is there.
       run.rejections = validated.rejected;
       result.requirementCoverage = validated.coverage;
       const unanswered = result.requirements.filter((source) => !validated.coverage.some((point) => point.ref === source.id));
-      result.omissions = [...result.omissions, ...[...answer.output.coverageNotes, ...validated.dropped, ...unanswered.map((source) => `requirement ${source.id}: the reviewer gave no per-point answer`)].map(attention)];
+      result.omissions = [...result.omissions, ...[...answer.output.coverageNotes, ...validated.dropped, ...validated.unassessed, ...unanswered.map((source) => `requirement ${source.id}: the reviewer gave no per-point answer`)].map(attention)];
     }
   }
   if (!ok) {
@@ -130,9 +143,12 @@ export async function recordReviewerAnswer(runtime: Runtime, input: { pending: L
   return { reviewId: result.reviewId, resultPath, reportPath, result };
 }
 
+/** The report file as a URL the readback copies as printed: `file://` plus a bare OS path is no URL on Windows and leaves spaces unencoded. */
+export const reportLink = (reportPath: string): string => pathToFileURL(reportPath).href;
+
 /** What the model reads after a record: the report, then why no findings came when the answer was refused. */
 export function renderRecord({ result, resultPath, reportPath }: { result: ReviewResult; resultPath: string; reportPath: string }): string {
   const failed = result.status === 'error' ? `\n\nNo finding list was produced: ${result.statusReason ?? ''}\n${(result.reviewer?.rejections ?? []).map((line) => `  - ${line}`).join('\n')}` : '';
-  const full = result.findings.length === 0 ? '' : `\n\nThe full report, with each finding's code excerpt, suggested comment and rule ids: ${reportPath}`;
+  const full = result.findings.length === 0 ? '' : `\n\nThe full report, with each finding's code excerpt, suggested comment and rule ids: ${reportLink(reportPath)}`;
   return `${renderReport({ result, resultPath, compact: true })}${failed}${full}`;
 }

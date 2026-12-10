@@ -13,11 +13,11 @@ When the task follows a plan and a check key is marked `tests: true`, a test-wri
 ## Modes
 | Request | What runs |
 |---|---|
-| no iteration named | one implementer does every iteration not yet done, in order; one review of the whole change; the checks once over everything the task changed |
+| no iteration named | one implementer does every iteration not yet done, in order; one review; the checks once over the whole change |
 | `iteration N` (or `ORD-17 2`; a lone number with `--task`) | only that iteration; its checks by file run unasked |
 | `--no-review` | either mode, without the review |
 
-Either mode: one review follows over the change unless `--no-review`; headless runs none. A check that runs the whole project, or one the policy marks `propose`, runs only on your answer; headless skips it and lists it under Not verified.
+Either mode: one review and at most one fix round, unless `--no-review`; headless runs none. Checks by file run unasked; a whole-project check runs only at the end, in a project with no check by file (else Not verified); a `propose` check needs your answer. A red check returns to the implementer once; a second red run, a failed review and an unreviewed fix stay Not verified. Findings below `fixThreshold` (default `medium`) are listed, not fixed.
 
 ## Your part
 - Relay, do not redo: reading the code to second-guess the implementer or running tests yourself adds results that are not in the record.

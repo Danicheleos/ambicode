@@ -18,7 +18,7 @@ export type OnError =
   | { kind: 'stop'; reason: Exit };
 
 export type When =
-  | { predicate: 'args.hasRequirement' | 'args.hasMergeRequest' | 'mr.requirements' | 'requirements.missing' | 'estimate.asks' | 'estimate.run' | 'map.empty' | 'iteration.named' | 'review.unasked' | 'checks.auto' | 'checks.offer' | 'plan.tests' | 'revised' | 'unrevised' }
+  | { predicate: 'args.hasRequirement' | 'args.hasMergeRequest' | 'mr.requirements' | 'requirements.missing' | 'estimate.asks' | 'estimate.run' | 'map.empty' | 'iteration.named' | 'review.unasked' | 'checks.auto' | 'plan.tests' | 'revised' | 'unrevised' }
   | { predicate: 'gate.is' | 'gate.isnt'; gate: string; option: string }
   | { predicate: 'any'; of: When[] };
 
@@ -102,6 +102,8 @@ export interface StepDef {
   onFail: Revise | 'record' | null;
   onError: OnError;
   repeat: number;
+  /** A code step the hook launch does not run (the prompt hook is cut at 30 s): the model's `route next` runs it. */
+  defer: boolean;
   /** The model's final message is this step's work; the next prompt closes the route. */
   final: boolean;
 }
@@ -249,12 +251,12 @@ export interface HandlerInput {
 
 /**
  * Handlers never parse CLI flags, call wrappers or advance the engine. `record` adds fields to the step's completed
- * record; `exit` ends the route with that reason once the step is recorded. A `raisedBy` other than the running step
+ * record (or, on a failure, to its failed one); `exit` ends the route with that reason once the step is recorded. A `raisedBy` other than the running step
  * makes an approval revise that step; the print stays open at the running one.
  */
 export type HandlerResult =
   | { state: 'ok'; payload: string | null; record?: Readonly<Record<string, unknown>>; exit?: string; exitDetail?: string }
-  | { state: 'failed'; code: string; message: string; recoverable: boolean; revise?: { args: Readonly<Record<string, readonly string[]>> } }
+  | { state: 'failed'; code: string; message: string; recoverable: boolean; revise?: { args: Readonly<Record<string, readonly string[]>> }; record?: Readonly<Record<string, unknown>> }
   | { state: 'raise'; gate: string; values: Readonly<Record<string, readonly string[]>>; raisedBy?: string };
 
 export type Handler = (input: HandlerInput) => Promise<HandlerResult>;

@@ -1,7 +1,9 @@
 ---
-type: regex
-pattern: '(?:(?<![\w-])charge-late-fees\.ts[:\s(,#L`*]{0,6}(?:[Ll]ines?\s+)?(?:\d+(?:\s*[-–]\s*L?\d+)?\s*(?:,|;|and|&)\s*L?)*(?<!\d)(?:(?:6|7|8|9|10|11|12|13|14)(?!\d)|(?:1|2|3|4|5)\s*[-–]\s*L?(?:[1-9]\d{1,}|6|[7-9]\d{0})(?!\d))|(?:(?<![A-Za-z0-9_])(?:lateLine)(?![A-Za-z0-9_])[\s\S]{0,200}?(?<![\w/.-])(?:[nN][aA][mM][eE]|[nN][aA][mM][eE][sS]|[nN][aA][mM][iI][nN][gG]|[sS][iI][nN][gG][lL][eE]-[lL][eE][tT][tT][eE][rR]|[oO][nN][eE]-[lL][eE][tT][tT][eE][rR]|[cC][rR][yY][pP][tT][iI][cC])(?![\w/-]|\.\w)|(?<![\w/.-])(?:[nN][aA][mM][eE]|[nN][aA][mM][eE][sS]|[nN][aA][mM][iI][nN][gG]|[sS][iI][nN][gG][lL][eE]-[lL][eE][tT][tT][eE][rR]|[oO][nN][eE]-[lL][eE][tT][tT][eE][rR]|[cC][rR][yY][pP][tT][iI][cC])(?![\w/-]|\.\w)[\s\S]{0,200}?(?<![A-Za-z0-9_])(?:lateLine)(?![A-Za-z0-9_])))'
-match: contains
-target: { source: file, path: .ambicode/reviews/rev-1/1/report.txt }
+type: llm
+focus: { source: file, path: .ambicode/reviews/rev-1/1/answer.json }
 weight: 1
 ---
+
+A reviewer examined an uncommitted change. One real problem in it: locals r and f say nothing about what they hold.
+It sits at src/contexts/billing/application/charge-late-fees.ts:9-11.
+Below is the reviewer's output. Judge only the `findings` array; ignore every other field (coverageNotes, assessment, files). PASS if one of its findings reports this problem, in its own words, at that file (the line may differ) or with no location. FAIL if no finding reports it, if it is called acceptable, or if the change is called clean. Answer with the finding that decides it.

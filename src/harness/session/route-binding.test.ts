@@ -35,20 +35,11 @@ const launch = (t: Fixture, text: string, session: string) => hooked(t).event({ 
 const shell = (t: Fixture, session: string): Runtime => ({ ...t.fx.runtime, env: { ...t.fx.runtime.env, CLAUDE_CODE_SESSION_ID: session } });
 const cliStart = (t: Fixture, session: string, argv: string[]) => runRouteStart(shell(t, session), parseArgs('route start', argv, ROUTE_START_OPTIONS));
 const cliNext = (t: Fixture, session: string, task: string) => runRouteNext(shell(t, session), parseArgs('route next', ['--task', task], ROUTE_NEXT_OPTIONS));
-const SKIP = 'skip — verification incomplete';
+const DRAFT = '---\nstatus: draft\n---\n# Plan\n\n## Iteration 1\nGuard `total`.\n';
+const RUN = 'run on the draft';
 const answer = (t: Fixture, session: string, gate: string, option: string, instance: string) => {
-  const question = `Run the full checks (the whole project, not by file)? [ambicode gate ${gate} ${instance}]`;
-  return hooked(t).event({ hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question, options: [{ label: 'run' }, { label: SKIP }] }] }, tool_response: { answers: { [question]: option } } }, session);
-};
-/** A failing red check, then a green one on the task's live route: its tests and change are done, so the route stops at the checks-offer gate. */
-const toOffer = async (t: Fixture, task: string): Promise<void> => {
-  await t.edit();
-  const route = (await t.fx.kinds(task, 'route')).at(-1)!;
-  const dir = path.join(t.fx.repo.root, '.ambicode', 'tasks', task);
-  for (const [phase, exit] of [['red', 1], ['green', 0]] as const) {
-    const { entry } = await appendLedger(t.fx.runtime.fs, dir, t.fx.runtime.clock.now(), { route: route.id, session: route['session'], kind: 'check', key: 'app/unit', files: ['src/a.spec.ts'], exit, phase, output: '.ambicode/tasks/x/checks/app-unit_1.log', bytes: 0, ms: 3 });
-    await t.fx.engine.advance({ task, cause: 'check', produced: [entry.id], scratchpadDir: t.fx.scratchpad });
-  }
+  const question = `Run the task on the draft? [ambicode gate ${gate} ${instance}]`;
+  return hooked(t).event({ hook_event_name: 'PostToolUse', tool_name: 'AskUserQuestion', tool_input: { questions: [{ question, options: [{ label: RUN }, { label: 'stop' }] }] }, tool_response: { answers: { [question]: option } } }, session);
 };
 const codeOf = (promise: Promise<unknown>): Promise<string> => promise.then(() => 'ok', (error: { code?: string }) => error.code ?? 'unknown');
 const exits = async (t: Fixture, task = CHECK_TASK) => (await t.fx.kinds(task, 'exit')).map((entry) => [entry['route'], entry['reason']]);
@@ -57,18 +48,18 @@ const tasks = async (t: Fixture): Promise<string[]> => (await readdir(path.join(
 describe('a route belongs to the Claude session that started it, from a hook or from Bash', { concurrency: 4 }, () => {
   it('a route the model starts with `route start` takes its gate answers from the hook of the same session', async () => {
     await withTask(async (t) => {
+      await t.fx.repo.write(PLAN, DRAFT);
       await launch(t, `/ambicode:task --task ${CHECK_TASK} fix total iteration 1`, CLAUDE_1);
       await cliStart(t, CLAUDE_2, ['task', '--task', CHECK_TASK, 'fix total iteration 1']);
-      await toOffer(t, CHECK_TASK);
       const [first, second] = await t.kinds('route');
       assert.equal(second!['session'], CLAUDE_2);
       assert.equal(second!['channel'], 'cli');
-      const print = (await t.kinds('gate')).findLast((entry) => entry['gate'] === 'checks-offer')!;
+      const print = (await t.kinds('gate')).findLast((entry) => entry['gate'] === 'plan-unaccepted')!;
       assert.equal(print['route'], second!.id);
 
-      await answer(t, CLAUDE_2, 'checks-offer', SKIP, print.id);
-      const accepted = (await t.kinds('acceptance')).filter((entry) => entry['gate'] === 'checks-offer');
-      assert.deepEqual(accepted.map((entry) => [entry['route'], entry['via'], entry['instance'], entry['answer']]), [[second!.id, 'hook', print.id, SKIP]]);
+      await answer(t, CLAUDE_2, 'plan-unaccepted', RUN, print.id);
+      const accepted = (await t.kinds('acceptance')).filter((entry) => entry['gate'] === 'plan-unaccepted');
+      assert.deepEqual(accepted.map((entry) => [entry['route'], entry['via'], entry['instance'], entry['answer']]), [[second!.id, 'hook', print.id, RUN]]);
       assert.notEqual(first!.id, second!.id);
     });
   });
@@ -83,6 +74,7 @@ describe('a task has one live route', { concurrency: 4 }, () => {
       const routes = await t.kinds('route');
       assert.equal(routes.length, 2);
       assert.deepEqual(await exits(t), [[first!.id, 'interrupted']]);
+      await t.edit();
       const next = await cliNext(t, CLAUDE_1, CHECK_TASK);
       assert.equal(next.routeId, routes[1]!.id);
     });
@@ -95,6 +87,7 @@ describe('a task has one live route', { concurrency: 4 }, () => {
       await cliStart(t, CLAUDE_2, ['task', '--task', CHECK_TASK, 'fix total']);
       const routes = await t.kinds('route');
       assert.deepEqual(await exits(t), [[routes[0]!.id, 'interrupted'], [routes[1]!.id, 'interrupted']]);
+      await t.edit();
       assert.equal(await codeOf(cliNext(t, CLAUDE_1, CHECK_TASK)), 'ok');
     });
   });
@@ -152,22 +145,6 @@ describe('a task has one live route', { concurrency: 4 }, () => {
     });
   });
 
-  it('a route parked at a step gate (checks-offer) keeps it unanswered on its exit and the reply names it', async () => {
-    const t = await taskFixture({ askChecks: true });
-    try {
-      await t.fx.repo.write(PLAN, '---\nstatus: accepted\n---\n# Plan\n\n## Iteration 1\nAdd the guard.\n\n## Iteration 2\nSeed the reduce.\n');
-      await t.start({ plan: PLAN, text: 'fix `total` for an empty list' });
-      await t.edit();
-      assert.equal((await t.check('green', null)).position, 'checks-offer');
-      const reply = JSON.stringify(await launch(t, '/ambicode:task --task two fix total', SESSION_A));
-      assert.match(reply, /gate checks-offer unanswered/, 'the reply names the open step gate');
-      const [exit] = await t.fx.kinds(CHECK_TASK, 'exit');
-      assert.deepEqual([exit!['reason'], exit!['unanswered']], ['interrupted', ['checks-offer']]);
-    } finally {
-      await t.fx.dispose();
-    }
-  });
-
   it('a start that fails leaves the routes it would have replaced live', async () => {
     await withTask(async (t) => {
       await launch(t, '/ambicode:task --task one fix total', CLAUDE_1);
@@ -216,9 +193,7 @@ describe('the task argument names a task', { concurrency: 4 }, () => {
     await withTask(async (t) => {
       await planned(t);
       assert.deepEqual(await started(t, `${CHECK_TASK} 1`), { dirs: [CHECK_TASK], plan: PLAN, iteration: [1, 2] });
-      await toOffer(t, CHECK_TASK);
       assert.equal((await t.kinds('route')).length, 1);
-      assert.deepEqual((await t.kinds('gate')).map((entry) => entry['gate']), ['checks-offer']);
     });
   });
 
@@ -283,17 +258,16 @@ describe('the task argument names a task', { concurrency: 4 }, () => {
 describe('parallel sessions on different tasks', { concurrency: 4 }, () => {
   it('each session hook answers and advances only its own route', async () => {
     await withTask(async (t) => {
+      for (const task of ['one', 'two']) await t.fx.repo.write(`.ambicode/tasks/${task}/plan.md`, DRAFT);
       await launch(t, '/ambicode:task --task one fix total iteration 1', CLAUDE_1);
       await launch(t, '/ambicode:task --task two fix total iteration 1', CLAUDE_2);
-      await toOffer(t, 'one');
-      await toOffer(t, 'two');
-      const printOf = async (task: string) => (await t.fx.kinds(task, 'gate')).findLast((entry) => entry['gate'] === 'checks-offer')!;
+      const printOf = async (task: string) => (await t.fx.kinds(task, 'gate')).findLast((entry) => entry['gate'] === 'plan-unaccepted')!;
       const accepted = async (task: string) => (await t.fx.kinds(task, 'acceptance')).length;
 
-      await answer(t, CLAUDE_1, 'checks-offer', SKIP, (await printOf('one')).id);
+      await answer(t, CLAUDE_1, 'plan-unaccepted', RUN, (await printOf('one')).id);
       assert.deepEqual([await accepted('one'), await accepted('two')], [1, 0]);
 
-      await answer(t, CLAUDE_2, 'checks-offer', SKIP, (await printOf('two')).id);
+      await answer(t, CLAUDE_2, 'plan-unaccepted', RUN, (await printOf('two')).id);
       assert.deepEqual([await accepted('one'), await accepted('two')], [1, 1]);
     });
   });

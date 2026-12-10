@@ -1,11 +1,9 @@
 import path from 'node:path';
 import { chainKey, loadPayload } from '#harness/engine/execute';
-import { isBoundAnswer } from '#harness/engine/fold';
 import { onGatePrint } from '#harness/gates/gates';
 import { Git } from '#platform/git/git';
 import { pinMergeRequestCheckout, removeMrCheckout } from '#modules/review/snapshot/checkout';
 import { chainEntries, failed } from '../common.ts';
-import { TASK_HANDLERS } from '../task/handlers.ts';
 import { isAmbicodeError } from '#util/errors';
 import { fetchCommits, fetchDiscussions, fetchMr } from '#platform/gitlab/glab';
 import { requirementsIn } from '#modules/requirements/capture/has-requirement';
@@ -15,19 +13,18 @@ import { assembleBundle, baselineScope, baselineTree, envelopeRequirements, pinA
 import { attention } from '#modules/review/omission';
 import { runReviewChecks } from './checks.ts';
 import { page } from './page.ts';
-import { ANSWER_FILE, recordReviewerAnswer, renderRecord } from './record-answer.ts';
+import { ANSWER_FILE, recordReviewerAnswer, renderRecord, reportLink } from './record-answer.ts';
 import { pendingReview } from '#modules/review/answer/captured';
-import { briefOf } from '../brief.ts';
+import { briefOf, readPlan } from '../brief.ts';
+import { taskDirFor } from '#modules/evidence/task/task-dir';
 import { GATE as CHECK_GATE } from '#types/modules/checks';
 import { baselineOf } from '#modules/checks/workspace/baseline';
 import type { LedgerEntry } from '#types/modules/evidence';
-import type { ReviewTargetArgs, Handler, HandlerInput, HandlerResult } from '#types/harness';
+import type { ReviewTargetArgs, Handler, HandlerInput } from '#types/harness';
 import type { Omission, TargetSelection } from '#types/modules/review';
-const ANSWERS = new Set(['acceptance', 'declined', 'default-taken']);
-const AGAIN_GATE = 'review-again';
 const ESTIMATE_STEP = 'estimate-step';
 /** Beside the pinned result: the whole plan (header and every iteration), read by the brief script. */
-const PLAN_SECTION = 'plan-iteration.md';
+const TASK_PLAN_FILE = 'plan-iteration.md';
 const NARROW_HINT = 'give the --only/--exclude tokens as your answer';
 
 const selectionOf = (target: ReviewTargetArgs | undefined): TargetSelection =>
@@ -50,19 +47,6 @@ export function narrowingInForce(chain: readonly LedgerEntry[]): string | null {
   }
   return inForce;
 }
-
-/** After a fix round the review does not rerun on its own: report-step asks once whether it should, and a skip goes on with the fix as it is. */
-async function fixNotReviewed(input: HandlerInput, chain: readonly LedgerEntry[]): Promise<HandlerResult | null> {
-  if (input.raisedBy !== 'report-step') return null;
-  const fixed = chain.findLastIndex((entry) => entry.kind === 'step' && entry['step'] === 'fix' && entry['status'] === 'delivered');
-  const review = chain.findLastIndex((entry) => entry.kind === 'review' && entry['reviewerRan'] !== false);
-  if (fixed === -1 || review === -1 || fixed < review) return null;
-  const answered = chain.slice(fixed + 1).some((entry) => ANSWERS.has(entry.kind) && entry['gate'] === AGAIN_GATE && isBoundAnswer(entry));
-  return answered ? { state: 'ok', payload: null } : { state: 'raise', gate: AGAIN_GATE, values: {}, raisedBy: 'report-step' };
-}
-
-/** The task route's evaluation, except right after a fix round, when the review is offered again instead of rerun. */
-const evaluate: Handler = async (input) => (await fixNotReviewed(input, await chainEntries(input))) ?? TASK_HANDLERS['review.evaluate']!(input);
 
 const estimate: Handler = async (input) => {
   const chain = await chainEntries(input);
@@ -91,6 +75,8 @@ const estimate: Handler = async (input) => {
   } catch (error) {
     if (!isAmbicodeError(error)) throw error;
     const unavailable = `Review estimate unavailable: ${error.code}: ${error.message}`;
+    // Nothing to narrow or skip: the route ends, and a folder this start created goes (engine.start, `discard`).
+    if (error.code === 'nothing-to-review') return { state: 'ok', payload: [...notes, `Nothing to review: ${error.message}`].join('\n'), record: { asks: false, discard: true }, exit: 'done', exitDetail: `${error.code}: ${error.message}` };
     if (input.args.headless) return { state: 'ok', payload: [...notes, unavailable].join('\n'), exit: 'blocked', exitDetail: `${error.code}: ${error.message}` };
     return { state: 'ok', payload: [...notes, unavailable].join('\n'), record: { asks: true } };
   }
@@ -106,7 +92,8 @@ const record: Handler = async (input) => {
   const answer = await input.runtime.fs.readText(answerFile).catch(() => null);
   const recorded = await recordReviewerAnswer(input.runtime, { pending, ...(policy === undefined ? {} : { policy }), answer, append: (fields) => input.ledger.append(fields) });
   if (input.args.target?.mr != null) await removeMrCheckout(input.runtime, gitOf(input), input.dir.root);
-  return { state: 'ok', payload: renderRecord(recorded) };
+  // renderRecord names the report only beside findings; the readback links the file whatever the result, so its URL is always printed.
+  return { state: 'ok', payload: `${renderRecord(recorded)}${recorded.result.findings.length === 0 ? `\n\nThe full report: ${reportLink(recorded.reportPath)}` : ''}` };
 };
 
 const mrFetch: Handler = async (input) => {
@@ -155,6 +142,16 @@ async function pinCheckout(input: HandlerInput): Promise<void> {
   await input.runtime.fs.writeText(path.join(input.dir.root, MR_DIFF_JSON), `${JSON.stringify({ ...meta, diffOnly }, null, 2)}\n`);
 }
 
+/** The plan of the task the review run is named after (`--task <slug>` on the review route), whole, then its latest investigation; no plan.md, no section. */
+async function taskPlanOf(input: HandlerInput): Promise<string | null> {
+  const task = taskDirFor(input.dir.repositoryRoot, input.view.task, input.dir.where);
+  const plan = await readPlan(input, task.plan);
+  if (plan === null || plan.trim() === '') return null;
+  const latest = (await input.runtime.fs.readdir(task.root).catch(() => [])).map((entry) => entry.name).filter((name) => /^investigation_.*\.md$/.test(name)).sort().at(-1);
+  const found = latest === undefined ? null : await input.runtime.fs.readText(path.join(task.root, latest));
+  return found === null || found.trim() === '' ? plan.trim() : `${plan.trim()}\n\n## Investigation\n\n${found.trim()}`;
+}
+
 /** Both routes pin their own review: the model never runs a pin command itself, so no step can be skipped past an absent pin. The review route also runs its checks first, since the pinned result lists them. */
 const pin: Handler = async (input) => {
   if ((await input.context.window(input.view, input.raisedBy)).some((entry) => entry.kind === 'review')) return { state: 'ok', payload: null };
@@ -179,15 +176,17 @@ const pin: Handler = async (input) => {
     }
     const pinned = await pinAssembled(runtime, bundle, { omissions: scope.omissions, ledger: scope.ledger, append: (fields) => input.ledger.append(fields) });
     const started = reviewing ? undefined : chain.find((entry) => entry.kind === 'step' && entry['step'] === 'start');
-    const section = started === undefined ? null : (await briefOf({ ...input, args: { ...input.args, plan: started['planPath'] as string | null, iteration: null } }, [])).brief;
-    if (section !== null) await runtime.fs.writeText(path.join(pinned.bundle.reviewDirectory, PLAN_SECTION), `${section}\n`);
+    const section = reviewing ? await taskPlanOf(input) : started === undefined ? null : (await briefOf({ ...input, args: { ...input.args, plan: started['planPath'] as string | null, iteration: null } }, [])).brief;
+    if (section !== null) await runtime.fs.writeText(path.join(pinned.bundle.reviewDirectory, TASK_PLAN_FILE), `${section}\n`);
     return { state: 'ok', payload: null };
   } catch (error) {
+    // The task route never ends blocked: a change over the review limits skips the review (`brief` has onFail: record), the exceeded limits being the Not verified line.
+    if (!reviewing && isAmbicodeError(error) && error.code === 'input-too-large') return { state: 'failed', code: error.code, message: `${error.message} ${error.details.filter((line) => /\(skills\.review\.max\w+\)/.test(line)).join('; ')}`, recoverable: true };
     return failed(error);
   }
 };
 
-export const REVIEW_HANDLERS: Readonly<Record<string, Handler>> = { 'review.pin': pin, 'review.estimate': estimate, 'review.evaluate': evaluate, 'review.record': record, 'review.page': page, 'review.mrFetch': mrFetch };
+export const REVIEW_HANDLERS: Readonly<Record<string, Handler>> = { 'review.pin': pin, 'review.estimate': estimate, 'review.record': record, 'review.page': page, 'review.mrFetch': mrFetch };
 
 onGatePrint('estimate', async ({ runtime, dir, chain }) => {
   const text = await loadPayload(runtime.fs, dir, chainKey(chain.filter((entry) => entry.kind === 'route').map((entry) => entry.id).reverse()), 'review.estimate');

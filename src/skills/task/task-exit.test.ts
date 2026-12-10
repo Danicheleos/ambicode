@@ -66,7 +66,7 @@ describe('route exit: steps/ and summary.md', () => {
       assert.deepEqual((await t.kinds('note')).filter((entry) => entry['note'] === 'result'), []);
       const text = await summary(t);
       assert.match(text, /^- Iteration 1 of 2: done\n {2}Final message: \.ambicode\/tasks\/ord-7\/report\.md \(\d+ bytes\)$/m);
-      assert.equal(text.match(/checks skipped: app\/typecheck — verification incomplete/g)?.length, 1, 'only in Not verified: the message is a link');
+      assert.equal(text.match(/The independent review was partial/g)?.length, 1, 'only in Not verified: the message is a link');
     });
   });
 

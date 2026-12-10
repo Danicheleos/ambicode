@@ -20,20 +20,15 @@ const verdict = (entries: LedgerEntry[]): Promise<HandlerResult> => {
   return TASK_HANDLERS['task.verdict']!(input);
 };
 const exitOf = (result: HandlerResult): string | undefined => (result as { exit?: string }).exit;
-const detailOf = (result: HandlerResult): string => String((result as { exitDetail?: string }).exitDetail);
 
-describe('task.verdict reads the newest green run of every key', () => {
-  it('B7 a red key followed by a passing key is blocked, naming the red key', async () => {
-    const result = await verdict([route, check('app/unit', 'green', 1), check('app/typecheck', 'green', 0)]);
-    assert.equal(exitOf(result), 'blocked');
-    assert.match(detailOf(result), /app\/unit/);
+describe('task.verdict ends the route done whatever the checks left, and the report keeps them as Not verified lines', () => {
+  it('a red key, even with a passing key after it, is no exit: the report lists the key and the exit', async () => {
+    const entries = [route, check('app/unit', 'green', 1), check('app/typecheck', 'green', 0)];
+    assert.equal(exitOf(await verdict(entries)), undefined);
+    assert.match(gapsOf(entries).join('\n'), /^app\/unit: last run: exit 1; /m);
   });
 
-  it('B7 a key whose newest green run passed is not blocked by its earlier red run', async () => {
-    assert.equal(exitOf(await verdict([route, check('app/unit', 'green', 1), check('app/typecheck', 'green', 0), check('app/unit', 'green', 0)])), undefined);
-  });
-
-  it('B7 a red-phase run is no blocker, in either order: a zero-exit one stays a gap', async () => {
+  it('a red-phase run is no blocker, in either order: a zero-exit one stays a gap', async () => {
     const red = entry('limit', { which: 'red-unproven', count: 1, step: 'tests', cause: 'zero-exit', key: 'app/unit', files: ['src/a.ts'] });
     for (const entries of [[route, check('app/unit', 'green', 0), check('app/unit', 'red', 0), red], [route, check('app/unit', 'red', 0), red, check('app/unit', 'green', 0)]]) {
       assert.equal(exitOf(await verdict(entries)), undefined);
@@ -41,20 +36,14 @@ describe('task.verdict reads the newest green run of every key', () => {
     }
   });
 
-  it('R2 a green attempt that timed out or could not spawn leaves only a not-run limit: it blocks, newer than a pass, and a later pass lifts it', async () => {
+  it('a green attempt that timed out or could not spawn (a not-run limit), or never started (exit 127), is no exit: a later pass clears its line, nothing else does', async () => {
     const notRun = (key: string) => entry('limit', { which: 'green-unproven', count: 1, step: 'change', cause: 'not-run', key, files: ['src/a.ts'] });
-    for (const entries of [[route, notRun('app/unit')], [route, check('app/unit', 'green', 0), notRun('app/unit')]]) {
-      const result = await verdict(entries);
-      assert.equal(exitOf(result), 'blocked');
-      assert.match(detailOf(result), /app\/unit.*did not start/);
-    }
-    assert.equal(exitOf(await verdict([route, notRun('app/unit'), check('app/unit', 'green', 0)])), undefined);
-    assert.equal(exitOf(await verdict([route, notRun('app/lint'), check('app/unit', 'green', 0)])), 'blocked', 'another key passing does not lift it');
-  });
-
-  it('a green run that never started blocks and says so', async () => {
-    const result = await verdict([route, check('app/unit', 'green', 127)]);
-    assert.equal(exitOf(result), 'blocked');
-    assert.match(detailOf(result), /app\/unit.*did not start \(exit 127\)/);
+    assert.equal(exitOf(await verdict([route, notRun('app/unit')])), undefined);
+    assert.match(gapsOf([route, notRun('app/unit')]).join('\n'), /app\/unit could not run during the change/);
+    assert.equal(gapsOf([route, notRun('app/unit'), check('app/unit', 'green', 0)]).length, 0);
+    assert.equal(gapsOf([route, notRun('app/lint'), check('app/unit', 'green', 0)]).length, 1, 'another key passing does not clear it');
+    const never = [route, check('app/unit', 'green', 127)];
+    assert.equal(exitOf(await verdict(never)), undefined);
+    assert.match(gapsOf(never).join('\n'), /app\/unit: last run: exit 127/);
   });
 });

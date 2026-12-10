@@ -5,19 +5,19 @@ import { resolvePolicyFor } from '#modules/policy/resolve-for';
 import type { ProjectConfig } from '#types/modules/config';
 import { AmbicodeError } from '#util/errors';
 import { baselineOf, touchedSet } from '../workspace/baseline.ts';
-import { authorizeKey, runCheckOnly, routedOf, runnableKeys } from './check-command.ts';
+import { authorizeKey, runCheckOnly, routedOf, runnableKeys, stepOf, withLedger } from './check-command.ts';
 import { checkApprovalKey } from '../selection/authorize.ts';
 import type { ResolvedPolicy } from '#types/modules/policy';
 import type { CheckDeps } from '#types/modules/checks';
 
 /**
  * Runs every runnable check by the scope of what the task changed: a key with a file form on the changed files of its
- * project, a key without one in its all form, once. A key with a file form runs unasked; one without runs only when `full`
- * (the user said run to `checks-offer`). A `propose` key is never consented by the route: the ones without an answer are
+ * project, a key without one in its all form, once. A key with a file form runs unasked; one without runs only at the `end` of the
+ * task and only in a project with no file-form key, else a limit entry says it did not run. A `propose` key is never consented by the route: the ones without an answer are
  * collected in `waiting` and nothing else runs, so the question's answer re-runs this step without running a key twice.
  * A forbidden key still refuses. `only` limits the run to the keys that were red (the re-run after a fix).
  */
-export async function runScopeChecks(deps: CheckDeps, input: { task: string; only: ReadonlySet<string> | null; full: boolean; waiting: { key: string; files: string[] }[] }): Promise<{ ran: number }> {
+export async function runScopeChecks(deps: CheckDeps, input: { task: string; only: ReadonlySet<string> | null; end: boolean; waiting: { key: string; files: string[] }[] }): Promise<{ ran: number }> {
   const workspace = await openWorkspace(deps.runtime);
   const routed = await routedOf(deps, input.task);
   const baseline = await baselineOf(deps, input.task, routed?.view.chainIds ?? null);
@@ -34,8 +34,13 @@ export async function runScopeChecks(deps: CheckDeps, input: { task: string; onl
   }
   const selected: { project: ProjectConfig; key: string; files: string[]; policy: ResolvedPolicy; propose: boolean }[] = [];
   for (const { project, files } of [...groups.values()].sort((a, b) => a.project.id.localeCompare(b.project.id))) {
+    const fileForm = runnableKeys(project, 'file').length > 0;
     for (const entry of runnableKeys(project)) {
-      if (!entry.file && !input.full) continue;
+      if (!entry.file && (!input.end || fileForm)) {
+        // A re-run after a fix covers only the red keys; the first run already recorded this one.
+        if (input.only === null && routed !== null) await withLedger(deps, routed.dir, (ledger) => ledger.append({ kind: 'limit', route: routed.view.routeId, which: 'green-unproven', count: 1, step: stepOf(routed.view), cause: 'skipped', key: checkApprovalKey(project.id, entry.key), files: [], detail: input.end ? `${project.id} has a key that runs by file` : 'runs only after the last iteration' }));
+        continue;
+      }
       if (input.only !== null && !input.only.has(`${project.id}/${entry.key}`)) continue;
       const scoped = entry.file ? files : [];
       const policy = await resolvePolicyFor({ workspace, project, activity: 'task', paths: scoped });

@@ -447,7 +447,7 @@ describe('the implementer may not edit the tests the tests step recorded red', (
 
   it('leaves the reviewer rule as it was: the reviewer is still refused a source file, recorded or not', () => {
     const { scratch } = fixture([], [RECORDED]);
-    assert.match(call(scratch, 'Write', '/repo/src/a.ts', 'ambicode:reviewer').hookSpecificOutput!.permissionDecisionReason, /reviewer writes only/);
+    assert.equal(decisionOf(call(scratch, 'Write', '/repo/src/a.ts', 'ambicode:reviewer')), 'deny');
   });
 });
 describe('the built guard entry', () => {

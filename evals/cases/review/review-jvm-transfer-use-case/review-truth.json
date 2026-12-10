@@ -12,14 +12,6 @@
           12
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "TransferLot"
-        ],
-        "near": "execute|invoke|operator|convention|ports"
-      }
     ]
   },
   {
@@ -35,15 +27,6 @@
           25
         ]
       }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "handle2",
-          "tmp"
-        ],
-        "near": "name|names|naming|meaningless|vague|descriptive|cryptic"
-      }
     ]
   },
   {
@@ -58,14 +41,6 @@
           15,
           15
         ]
-      }
-    ],
-    "anchors": [
-      {
-        "ids": [
-          "TransferLotService"
-        ],
-        "gap": true
       }
     ]
   }

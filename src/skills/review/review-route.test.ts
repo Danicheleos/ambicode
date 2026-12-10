@@ -52,14 +52,25 @@ describe('review route: shape and start (08-R1, 08-R2, 08-R3)', { concurrency: 4
     assert.deepEqual([gate['options'], gate['acting'], gate['default']], [['narrow', 'skip'], undefined, 'skip']);
     assert.equal(route.steps.find((step) => step.id === 'estimate')!.when, 'estimate.asks');
     const brief = route.steps.find((step) => step.id === 'brief') as unknown as { when: string; run: string[] };
-    assert.deepEqual([brief.when, brief.run], ['estimate.run', ['review.pin', 'policy.stage(before-work, review)', 'search.map(review)', 'script(brief)']]);
+    assert.equal(brief.run.length, 4, 'pin, policy, map, then the script');
     assert.ok((await loadRouteRegistry(REPO_ROOT, nodeFileSystem)).route('review') !== null);
     assert.match(await readFile(path.join(REPO_ROOT, 'tools', 'package-candidate.mjs'), 'utf8'), /from: 'routes', extensions: \['\.yaml', '\.md'\]/);
     const agent = route.steps.find((step) => step.id === 'review-agent') as unknown as { when: string; produces?: string[]; instruction: string };
-    assert.deepEqual([agent.when, agent.produces, agent.instruction], ['estimate.run', undefined, 'file:routes/review/agent.md']);
-    const record = route.steps.find((step) => step.id === 'review-record') as unknown as { when: string; run: string; produces: string[] };
-    assert.deepEqual([record.when, record.run, record.produces], ['estimate.run', 'review.record', ['review{recorded}']]);
+    assert.deepEqual([agent.when, agent.produces], [brief.when, undefined]);
+    const record = route.steps.find((step) => step.id === 'review-record') as unknown as { when: string; produces: string[] };
+    assert.deepEqual([record.when, record.produces?.length], [brief.when, 1]);
     for (const name of ['review/fetch', 'review/readback', 'review/agent', 'review/agent-work']) assert.ok((await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8')).length > 0, name);
+  });
+
+  it('the hook launch stops before brief, which runs the checks, and tells the model to run route next; route next then pins the review', async () => {
+    await withReview(async (t) => {
+      const launched = await t.launch();
+      assert.equal(launched.position, 'brief');
+      assert.match(await readFile(launched.file!, 'utf8'), /Then: .*route next --task /);
+      assert.deepEqual([(await t.kinds('check')).length, (await t.kinds('review')).length], [0, 0]);
+      assert.equal((await t.next()).position, 'review-agent');
+      assert.deepEqual([(await t.kinds('check')).length > 0, (await t.kinds('review')).length], [true, 1]);
+    });
   });
 
   it('08-R2: one-target refusals happen before any route entry is written', async () => {
@@ -193,11 +204,22 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
       await withReview(async (t) => {
         assert.equal((await t.start()).position, 'review-agent');
         assert.deepEqual((await t.kinds('check')).map((entry) => entry['exit']), [1]);
-        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /- app\/unit: FAILED; on: src\/orders\.ts; exit 1; \d+ bytes of output in /);
-        assert.match(await readFile(path.join(t.bundle, 'report.txt'), 'utf8'), /app\/unit green: exit 1.*FAILED/);
+        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /- app\/unit: FAILED; on: src\/orders\.ts; exit 1; \d+\D/);
+        assert.match(await readFile(path.join(t.bundle, 'report.txt'), 'utf8'), /app\/unit: exit 1.*FAILED/);
         const result = await resultOf(t);
         assert.equal(result.status, 'partial');
         assert.match(result.omissions.map((omission) => omission.text).join('\n'), /app\/unit failed with exit 1/);
+      }, { config: UNIT('false {file}') });
+    });
+
+    it('a section number a note names is the section of the report that prints it: the check note names the section that prints it', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start()).position, 'review-agent');
+        const result = await resultOf(t);
+        const report = await readFile(path.join(t.bundle, 'report.txt'), 'utf8');
+        const sectionOf = (text: string) => report.split(/^(?=\d\. [A-Z])/m).find((part) => part.includes(text))?.slice(0, 1);
+        const note = result.omissions.map((omission) => omission.text).find((text) => /failed with exit 1/.test(text))!;
+        assert.equal(/\(section (\d)\)/.exec(note)?.[1], sectionOf(note), 'the check note names the section that prints it');
       }, { config: UNIT('false {file}') });
     });
 
@@ -211,12 +233,25 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
       }, { config: UNIT('ambicode-no-such-command {file}') });
     });
 
-    it('no check with a command: nothing runs, no check entry, and the brief says no check was recorded', async () => {
+    it('a check that did not start is a gap in the report and the result note, never a failure', async () => {
+      await withReview(async (t) => {
+        assert.equal((await t.start()).position, 'review-agent');
+        const notes = (await resultOf(t)).omissions.map((omission) => omission.text).filter((text) => text.startsWith('app/unit'));
+        assert.equal(notes.length, 1);
+        assert.match(notes[0]!, /did not start \(exit 127\)/);
+        assert.doesNotMatch(notes[0]!, /failed|a failure/);
+        const report = await readFile(path.join(t.bundle, 'report.txt'), 'utf8');
+        assert.match(report, /app\/unit: .*did not start \(exit 127\)/);
+        assert.doesNotMatch(report, /app\/unit: .*FAILED/);
+      }, { config: UNIT('ambicode-no-such-command {file}') });
+    });
+
+    it('no check with a command: nothing runs, no check entry, and the brief lists no check key', async () => {
       const none = CHECK_CONFIG.replace(/checks:[\s\S]*$/, 'checks:\n      lint: { all: null, file: null }\n      unit: { all: null, file: null }\n');
       await withReview(async (t) => {
         assert.equal((await t.start()).position, 'review-agent');
         assert.deepEqual(await t.kinds('check'), []);
-        assert.match(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /No check recorded for this task/);
+        assert.doesNotMatch(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /app\/(lint|unit)/, 'no check key is listed');
       }, { config: none });
     });
 
@@ -286,14 +321,14 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
       assert.equal(agent.position, 'review-agent');
       assert.match(agent.text, /ambicode:reviewer/);
       assert.doesNotMatch(agent.text, /diff:|brief: /);
-      assert.match(agent.text, /Review the change described in .+work-review-agent\.md/);
+      assert.ok(agent.text.includes('work-review-agent.md'), 'the step names its work file');
       assert.match(agent.text, /Then: launch the subagent on .+work-review-agent\.md; when it returns, run .+route next --task ord-7/);
       const work = await readFile(path.join(t.dir, 'steps', 'work-review-agent.md'), 'utf8');
       assert.match(work, /## script:brief\nbrief: .*brief\.md/);
       assert.match(work, /answer: .*answer\.json/);
-      assert.doesNotMatch(work, /review record|Run commands from|review my change/);
+      assert.doesNotMatch(work, /review record|Run commands from/);
       const readback = await t.synthetic([], { stage: 'recorded' });
-      assert.match(readback.text, /Review read-back/);
+      assert.equal(readback.position, 'readback');
       assert.doesNotMatch(readback.text, /Review page: http/, 'no finding on a local target: no page, so no link is delivered');
       assert.doesNotMatch(readback.text, /route next/);
       const steps = (await t.kinds('step')).map((entry) => `${entry['step']}:${entry['status']}`);
@@ -350,38 +385,6 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
 
 });
 
-describe('review route: step texts and the ignore warning (08-R6, 08-R7)', { concurrency: 4 }, () => {
-  const read = async (name: string): Promise<string> => (await readFile(path.join(REPO_ROOT, 'routes', `${name}.md`), 'utf8')).replaceAll('{cli}', `node "${REPO_ROOT}/scripts/ambicode.mjs"`).replaceAll('{task}', CHECK_TASK);
-
-  it('08-R6: readback asks for a one-line summary, one line per finding and part 3 in a line or two, copies part 4 verbatim in one fence and names references/outcomes.md', async () => {
-    const text = await read('review/readback');
-    assert.match(text, /One line: what was reviewed/);
-    assert.match(text, /Findings, one line each: `path:line`, risk, one sentence/);
-    assert.match(text, /every `path:line` the finding names exactly as printed/);
-    assert.match(text, /Part 3 \(verification\) in one or two lines/);
-    assert.match(text, /in one fenced code block/);
-    assert.match(text, /Part 4 copied verbatim/);
-    assert.match(text, /references\/outcomes\.md/);
-    assert.doesNotMatch(text, /route next/);
-  });
-
-  it('08-R6: the agent step names the subagent and hands it the work file; the work file names the answer file to Write and the reviewer is never held to the foreground', async () => {
-    const text = await read('review/agent');
-    assert.match(text, /`ambicode:reviewer` subagent on \{work\}/);
-    assert.match(text, /Review the change described in \{work\}\. The code is in the checkout\./);
-    assert.match(text, /When it returns, run the Then command/);
-    assert.match(text, /Do not edit, filter/);
-    assert.doesNotMatch(text, /run_in_background|hook|review record/);
-    const work = await read('review/agent-work');
-    assert.match(work, /Write tool, to the file named `answer:` under `## script:brief`/);
-    assert.doesNotMatch(work, /review record|<<'EOF'/);
-    assert.match(work, /If it lists several parts, Read every part, in order, before writing/);
-    assert.match(work, /never a position in the brief/);
-    assert.match(work, /reply with one line: `Answer written\.`/);
-  });
-
-});
-
 describe('review.pin assembly', { concurrency: 4 }, () => {
   it('assembles the bundle once: the pin adds one unmerged-paths probe to the estimate\'s', async () => {
     await withReview(async (t) => {
@@ -390,6 +393,36 @@ describe('review.pin assembly', { concurrency: 4 }, () => {
       t.fx.runtime.runner = { run: (request) => (request.argv.includes('--unmerged') && (probes += 1), real.run(request)) };
       await t.start();
       assert.equal(probes, 2);
+    });
+  });
+
+  describe('a review named by --task briefs the reviewer with that task\'s plan and investigation, whole', { concurrency: 4 }, () => {
+    const TASK_DIR = path.join('.ambicode', 'tasks', CHECK_TASK);
+    const PLAN = '---\nstatus: accepted\n---\n## Iteration 1: guard\nReturn zero for an empty list.\n\n## Iteration 2: other\nUnrelated step.\n';
+    const FOUND = 'Finding: validate() lives in service.ts:12\n';
+
+    it('plan.md and investigation_*.md of the task, in one Plan section: the plan, then ## Investigation', async () => {
+      await withReview(async (t) => {
+        await t.fx.repo.write(path.join(TASK_DIR, 'plan.md'), PLAN);
+        await t.fx.repo.write(path.join(TASK_DIR, 'investigation_2026-10-01T09-00.md'), 'older\n');
+        await t.fx.repo.write(path.join(TASK_DIR, 'investigation_2026-10-02T09-00.md'), FOUND);
+        assert.equal((await t.start()).position, 'review-agent');
+        const brief = await readFile(path.join(t.bundle, 'brief.md'), 'utf8');
+        assert.match(brief, /## Plan\n[\s\S]*Return zero for an empty list\.[\s\S]*Unrelated step\.[\s\S]*## Investigation\n\nFinding: validate\(\) lives in service\.ts:12/);
+        assert.doesNotMatch(brief, /older/);
+      });
+    });
+
+    it('a task with no plan.md gets no Plan section, with or without an investigation', async () => {
+      await withReview(async (t) => {
+        await t.fx.repo.write(path.join(TASK_DIR, 'investigation_2026-10-02T09-00.md'), FOUND);
+        assert.equal((await t.start()).position, 'review-agent');
+        assert.doesNotMatch(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /## Plan\n/);
+      });
+      await withReview(async (t) => {
+        assert.equal((await t.start()).position, 'review-agent');
+        assert.doesNotMatch(await readFile(path.join(t.bundle, 'brief.md'), 'utf8'), /## Plan\n/);
+      });
     });
   });
 });

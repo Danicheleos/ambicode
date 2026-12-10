@@ -24,6 +24,7 @@ const RawStep = z.strictObject({
   onFail: z.string().optional(),
   onError: z.string().optional(),
   repeat: z.number().int().min(1).optional(),
+  defer: z.boolean().optional(),
   final: z.boolean().optional(),
 });
 
@@ -91,6 +92,8 @@ async function normalizeStep(file: string, raw: z.infer<typeof RawStep>, index: 
   if (raw.work !== undefined && raw.actor !== 'model') throw invalid(file, `${where}.work`, `only a model step delegates work; this is ${raw.actor}`);
   const work = raw.work === undefined ? null : await text('work', raw.work);
 
+  if (raw.defer !== undefined && raw.actor !== 'code') throw invalid(file, `${where}.defer`, `only a code step can be deferred; this is ${raw.actor}`);
+
   if (raw.actor === 'human' && raw.gate === undefined) throw invalid(file, `${where}.gate`, 'a human step declares its gate');
   if (raw.actor !== 'human' && raw.gate !== undefined) throw invalid(file, `${where}.gate`, `a gate goes on a human step; this is ${raw.actor}`);
 
@@ -109,6 +112,7 @@ async function normalizeStep(file: string, raw: z.infer<typeof RawStep>, index: 
     onFail: raw.onFail === undefined ? null : raw.onFail.trim() === 'record' ? 'record' : parseRevise(file, `${where}.onFail`, raw.onFail),
     onError: raw.onError === undefined ? { kind: 'default' } : parseOnError(file, `${where}.onError`, raw.onError),
     repeat: raw.repeat ?? 1,
+    defer: raw.defer ?? false,
     final: raw.final ?? false,
   };
 }

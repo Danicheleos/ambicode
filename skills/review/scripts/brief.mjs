@@ -1,6 +1,6 @@
 // brief.md for the reviewer: the diff with the line numbers a finding may name, then policy rules, requirements and checks.
 // A finding that names any other line is dropped, so the ranges come from the hunks, not from the model.
-import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
@@ -61,13 +61,13 @@ const files = sections.map((section) => {
     const kept = rows.slice(from, to);
     const shown = kept.map(([at, line]) => (at === null ? line : `${String(at).padStart(width)} ${line}`));
     const notes = [...(from > 0 ? [`(this file's diff continues from its diff line ${from + 1} of ${rows.length}; the lines listed below are the ones in this part)`] : []), ...(to < rows.length ? [`(this file's diff continues in the next part, from its diff line ${to + 1} of ${rows.length})`] : [])];
-    return [`### ${kind === 'renamed' ? `${where} (was ${oldPath})` : where} [${kind}]`, `new-side lines: ${newPath === null ? '(file deleted)' : ranges(kept.flatMap((row) => row[3] ?? []))}`, `old-side lines: ${oldPath === null ? '(file added)' : ranges(kept.flatMap((row) => row[2] ?? []))}`, ...notes, '```diff', ...shown, '```', ''];
+    return [`### ${kind === 'renamed' ? `${where} (was ${oldPath})` : where} [${kind}]`, `new-side lines: ${newPath === null ? '(file deleted)' : ranges(kept.flatMap((row) => row[3] ?? []))}`, `old-side lines: ${oldPath === null ? '(file added)' : ranges(kept.flatMap((row) => row[2] ?? []))}`, ...(from === 0 && compare.has(where) ? [`Compare with: ${compare.get(where).join(', ')}`] : []), ...notes, '```diff', ...shown, '```', ''];
   };
   const hunkStarts = rows.flatMap(([, line], at) => (at > 0 && line.startsWith('@@') ? [at] : []));
   return { where, rows: rows.length, render, hunkStarts };
 });
 
-// Code the patch does not show: each related file is a path and where it sits; the reviewer reads the ones it needs with its own Read.
+// Code the patch does not show: each related file is a path, under the changed file it belongs to or in the tail list; the reviewer reads the ones it needs with its own Read.
 // The files come from the route's `search.map(review)` step, saved beside the policy payload, so this script scans no repository.
 // Test files are never listed: `testPatterns` are the route's own test-path patterns (src/util/path-classes.ts), the same ones that keep them out of the diff of a merge request.
 // Every file the map ranked is listed without being read: the map is bounded by its own row limit (TOP_ROWS), and a path line costs nothing.
@@ -82,30 +82,31 @@ const mapRows = () => {
     return header === null ? [] : lines.slice(at + 1, at + 1 + Number(header[1])).map((row) => /^(.*?)(?::(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*))?$/.exec(row).slice(1));
   });
 };
+// A related path goes under the changed file it sits next to, else the first one it shares a name stem with (`refund.ts` ~ `Refund.scss`), and is filled into `compare` for the file's heading; the rest are returned for the tail list.
+// The map rows name no changed file, so the link is judged from the paths. A convention file ranks low by shared names because the change deviates from it: next-to is what finds it.
+const compare = new Map();
 const related = () => {
   if (diffOnly) return [];
   let rows = [];
   try { rows = mapRows(); } catch { /* no steps directory or an unreadable map: no related files */ }
   const pathsIn = (marker) => sections.flatMap((section) => [...section.matchAll(new RegExp(`^${marker} [ab]/(.+?)\\t?$`, 'gm'))].map((match) => match[1]));
   const inDiff = new Set([...pathsIn('---'), ...pathsIn('\\+\\+\\+')]);
-  const changed = pathsIn('\\+\\+\\+').filter((candidate) => !isTest(candidate));
+  const changed = files.map((file) => file.where).filter((candidate) => !isTest(candidate));
+  const stemOf = (file) => path.basename(file).split('.')[0].toLowerCase();
   // Same language as the change only: notes and docs share names with code.
-  const extensions = new Set(pathsIn('\\+\\+\\+').map((file) => path.extname(file)));
+  const extensions = new Set(files.map((file) => path.extname(file.where)));
   const ranked = rows.filter(([other]) => !inDiff.has(other) && !isTest(other) && extensions.has(path.extname(other)) && !other.startsWith('.ambicode/'));
-  // Same-directory files come first, per changed file: a convention file ranks low by shared names because the change deviates from it.
-  const picked = [];
-  for (const file of changed) picked.push(...ranked.filter(([other]) => path.dirname(other) === path.dirname(file)).map(([other]) => ['near', other, file]));
-  picked.push(...ranked.map(([other]) => ['sibling', other, '']));
   const seen = new Set();
-  const links = [];
+  const rest = [];
   stage(`listing the ${ranked.length} related files of the search map`);
-  for (const [label, other, changedFile] of picked) {
+  for (const [other] of ranked) {
     if (seen.has(other)) continue;
     seen.add(other);
     if (!existsSync(path.join(checkoutRoot, other))) continue;
-    links.push(`- ${other} (related: ${label === 'near' ? `next to ${path.basename(changedFile)}` : 'elsewhere in the repository'})`);
+    const owner = changed.find((file) => path.dirname(file) === path.dirname(other)) ?? changed.find((file) => stemOf(file) === stemOf(other));
+    if (owner === undefined) rest.push(`- ${other}`); else compare.set(owner, [...(compare.get(owner) ?? []), other]);
   }
-  return links;
+  return rest;
 };
 
 // The saved policy payload of this step's own policy.stage call, when the route ran one.
@@ -166,8 +167,26 @@ const PART_BUDGET_BYTES = 32 * 1024;
 const PART_RESERVE_BYTES = 400;
 // Exits where the shell never started the command (not a failure of the code); src/modules/checks/run/check-command.ts owns this list, a skill script cannot import it.
 const SHELL_COULD_NOT_START = [127, 126, 9009];
+// A failed check's last non-empty output line (tool output, shown as such); a command that did not start says nothing about the code.
+const lastLine = (check) => {
+  if (SHELL_COULD_NOT_START.includes(check.exit) || typeof check.output !== 'string') return '';
+  const last = tail(path.join(input.repositoryRoot, check.output)).split('\n').map((line) => line.trim()).findLast((line) => line !== '');
+  return last === undefined ? '' : `; last line: ${[...last].slice(0, 160).join('')}`;
+};
+// The last 4096 bytes of a file ('' when unreadable): a check log can be megabytes and only its last line is shown.
+const TAIL_BYTES = 4096;
+const tail = (file) => {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const size = fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+    readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.toString('utf8');
+  } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
+};
 const bytesOf = (parts) => Buffer.byteLength(parts.join('\n')) + 1;
-const RELATED_INTRO = 'Related code the patch does not show, listed by path only: Read the ones you need for comparison, in the checkout. Duplication of an existing helper and a sibling convention the change breaks are findings.';
+const RELATED_INTRO = 'Related code the patch does not show, next to no changed file and named like none, by path only: Read the ones you need.';
 // A merge request leaves its test files out of the diff; without this list the reviewer saw no spec and reported "no test covers it" for changes that added several.
 const testFileLines = () => {
   const tests = (result.changedFiles ?? []).filter((file) => file.exclusionCode === 'test-file');
@@ -179,14 +198,15 @@ const front = [
   `# Review brief ${result.reviewId ?? ''}`, '',
   `Target: ${target.kind}${target.baseRef ? ` against ${target.baseRef}` : ''} (${target.snapshotId}).`,
   diffOnly ? `This is a merge request whose head is not checked out: the working tree is not its code, so read nothing there; the patch below is all of the change you have. ${LINE_NUMBERS}` : checkoutRoot !== input.repositoryRoot ? `The patch is below; the rest of the code is in the checkout of the merge request head at ${checkoutRoot}: Read, Grep and Glob there, not in the working directory. ${LINE_NUMBERS}` : `The patch is below; the rest of the code is in the checkout. ${LINE_NUMBERS}`,
-  'A finding may name only a line listed below, on the side listed. Any other line is dropped with its finding and the review stays partial.', '',
+  'A finding may name only a line listed below, on the side listed. A finding whose location names any other line is dropped and the review stays partial; an extra location on such a line is dropped alone.',
+  '',
   ...testFileLines(),
   '## Requirements', '', ...((result.requirements ?? []).length === 0 ? ['(none supplied: quality review)'] : result.requirements.flatMap((source) => [`### ${source.id}: ${source.title}`, source.content, ''])),
   ...commitLines(),
   ...discussionLines(),
   '## Policy rules', '', rules, '',
   ...(plan === null ? [] : ['## Plan', '', 'Judge the match of the diff with the requirements and the plan, and name each departure from them as a finding.', '', plan.trim(), '']),
-  '## Check results', '', ...(checks.length === 0 ? [noCheckLine] : checks.map((check) => `- ${check.key}: ${check.exit === 0 ? 'passed' : SHELL_COULD_NOT_START.includes(check.exit) ? 'did not start' : 'FAILED'}${(check.files ?? []).length === 0 ? '' : `; on: ${check.files.join(' ')}`}${check.exit === 0 ? '' : `; exit ${check.exit}; ${check.bytes} bytes of output in ${check.output}`}`)), '',
+  '## Check results', '', ...(checks.length === 0 ? [noCheckLine] : checks.map((check) => `- ${check.key}: ${check.exit === 0 ? 'passed' : SHELL_COULD_NOT_START.includes(check.exit) ? 'did not start' : 'FAILED'}${(check.files ?? []).length === 0 ? '' : `; on: ${check.files.join(' ')}`}${check.exit === 0 ? '' : `; exit ${check.exit}; ${check.bytes} bytes of output in ${check.output}${lastLine(check)}`}`)), '',
 ];
 const related_ = related();
 // Parts are packed in order: the front matter, the diff file by file, then the related files. A file that does not fit what is left of a part but fits a part of its own starts the next one;

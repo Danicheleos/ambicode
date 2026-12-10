@@ -18,9 +18,9 @@ const notice = (status: number, message: string, slug: string | null): AppReply 
 
 /**
  * The routes of the shared page server. Reviews are read from `.ambicode/reviews/*` on every request, so one that finishes
- * later appears without a restart. `open` holds the reviews whose page was shown and not closed; the server stops when the last one is.
+ * later appears without a restart.
  */
-export function pageApp(runtime: Runtime, repositoryRoot: string, open: Set<string>) {
+export function pageApp(runtime: Runtime, repositoryRoot: string) {
   const load = async (slug: string, withFiles: boolean) => {
     const dir = taskDirFor(repositoryRoot, slug, '.', 'review');
     const read = await readLedgerStrict(runtime.fs, dir.root);
@@ -56,12 +56,8 @@ export function pageApp(runtime: Runtime, repositoryRoot: string, open: Set<stri
     return found.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.slug < b.slug ? -1 : 1));
   };
 
-  const finish = (slug: string): AppReply => {
-    open.delete(slug);
-    return open.size === 0
-      ? { status: 200, body: '<!doctype html><title>Review</title><p>Every review page is closed; the server has stopped. You can close this tab.</p>', stop: 'closed' }
-      : { status: 303, location: '/' };
-  };
+  // Close and Delete go back to the list; only Terminate and the idle timeout stop the server.
+  const finish: AppReply = { status: 303, location: '/' };
 
   const handle = async ({ method, path: route, form, csrf }: { method: 'GET' | 'POST'; path: string; form: URLSearchParams; csrf: string }): Promise<AppReply> => {
     if (route === '/') return method === 'GET' ? { status: 200, body: renderIndex(await rows(), csrf) } : { status: 405, body: 'Method not allowed.' };
@@ -76,13 +72,12 @@ export function pageApp(runtime: Runtime, repositoryRoot: string, open: Set<stri
     const action = match[2];
     if (method === 'GET') {
       if (action !== undefined) return { status: 405, body: 'Method not allowed.' };
-      open.add(slug);
       return { status: 200, body: renderReviewPage(review.result, csrf, review.mr === null ? null : await readPublication(runtime, review.dir.root, review.result.reviewId), review.context) };
     }
-    if (action === 'close') return finish(slug);
+    if (action === 'close') return finish;
     if (action === 'delete') {
       const refused = await discardReview(runtime, review.dir.root, repositoryRoot).catch((error: unknown) => (isAmbicodeError(error) ? error.message : Promise.reject(error)));
-      return refused === null ? finish(slug) : notice(409, refused, slug);
+      return refused === null ? finish : notice(409, refused, slug);
     }
     if (action === 'publish' && review.mr !== null) {
       const read = readPicks(form, review.result.findings.length, review.result.requirementCoverage.length);
@@ -103,7 +98,6 @@ export function pageApp(runtime: Runtime, repositoryRoot: string, open: Set<stri
   const admit = async (form: URLSearchParams): Promise<string | null> => {
     const slug = form.get('task') ?? '';
     if (!/^[A-Za-z0-9._-]+$/.test(slug) || (await load(slug, false).catch(() => null)) === null) return null;
-    open.add(slug);
     return base(slug);
   };
 

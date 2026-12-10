@@ -40,19 +40,11 @@ steps:
   - id: format
     actor: code
     run: [checks.format, checks.approved]         # runs once change ends, before the review, so a --no-review or headless run is still formatted; approved checks run after it; a fix round delivered later is formatted by report-step
-  - id: checks-offer
-    actor: human
-    when: checks.offer                         # before the review so a revise never asks it twice (a revise re-opens every step after its target); asked in every run with a full key: a headless run prints it and takes the skip default, so the route's start is never the consent for the whole project
-    gate:
-      question: "Run the full checks (the whole project, not by file)?"   # the print names the keys
-      options: [run, "skip — verification incomplete"]
-      default: "skip — verification incomplete"
-      acting: [run]
   - id: brief
     actor: code
     when: review.unasked
     run: [review.pin, "policy.stage(before-work, review)", "search.map(review)", script(brief)]
-    repeat: 2                                     # review-again revises it: the post-fix change is pinned anew
+    onFail: record                                # a change over the review limits skips the review: the exceeded limits are a Not verified line and the route goes on to its report
   - id: review-agent
     actor: model
     when: review.unasked
@@ -75,13 +67,13 @@ steps:
     instruction: file:routes/task/fix.md
     work: file:routes/task/fix-work.md
     payload: [checks.runnable, "policy:before-work", brief, envelope, checks.red]   # inline like change, in its order: the implementer reads the ticket from its work file
-    repeat: 4                                     # review findings, the end checks' automatic round, then at most two the user asks for (checks-again)
+    repeat: 4                                     # review findings, then the end checks' automatic round
   - id: scope-checks
     actor: code
-    when: checks.auto or iteration.named          # the scoped keys run unasked; a full key waits for checks-offer, a propose key for check-only-unauthorized (headless: its decline default)
+    when: checks.auto or iteration.named          # the scoped keys run unasked; a whole-project key runs only at the end of the task and only in a project with no file-form key; a propose key waits for check-only-unauthorized (headless: its decline default)
     run: checks.scope                             # every runnable key by the files the task changed, once, after the last iteration; red goes back to fix
     onFail: revise fix
   - id: report-step
     actor: code
-    run: [review.evaluate, checks.approved, checks.format, task.verdict]   # checks.format here formats a fix round's edits: it does nothing unless a fix was delivered after the last format entry
-    onFail: revise fix                            # a fix-round review with findings; bounded by fix's repeat. Every end of the route saves report.md from the ledger: no step writes it
+    run: [checks.approved, checks.format, task.verdict]   # checks.format here formats a fix round's edits: it does nothing unless a fix was delivered after the last format entry
+                                                  # every end of the route saves report.md from the ledger: no step writes it

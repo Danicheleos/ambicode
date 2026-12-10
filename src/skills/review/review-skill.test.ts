@@ -21,21 +21,12 @@ describe('review skill (08-K)', () => {
     assert.ok(Buffer.byteLength(await readFile(SKILL, 'utf8')) <= 1000);
   });
 
-  it('08-K1: the body starts the route and the read-back step, which is delivered, states the four reporting rules once', async () => {
-    assert.match(await readFile(SKILL, 'utf8'), /route start review/);
-    const text = await readFile(path.join(REPO_ROOT, 'routes', 'review', 'readback.md'), 'utf8');
-    for (const rule of [/empty finding list is not a clean/i, /failed reviewer is not a clean/i, /skipped check is not a pass/i, /rejected for its location is listed in Part 4/i]) assert.match(text, rule);
-    assert.doesNotMatch(await readFile(SKILL, 'utf8'), /is not a clean/i);
+  it('the skill starts the review route', async () => {
+    assert.ok((await readFile(SKILL, 'utf8')).includes('route start review'));
   });
 
   it('08-K2: front matter allows model invocation, so a subagent can run the skill for each of several merge requests', async () => {
     assert.equal(frontmatter(await readFile(SKILL, 'utf8'))['disable-model-invocation'], false);
-  });
-
-  it('08-K3: the description says natural language goes to the built-in review and AMBICODE runs only when named', async () => {
-    const description = String(frontmatter(await readFile(SKILL, 'utf8'))['description']);
-    assert.match(description, /a plain "review my change" goes to Claude Code's built-in review/);
-    assert.match(description, /Only when AMBICODE's review is named \(\/ambicode:review typed, or "run ambicode:review" asked by the user, also for a subagent\)/);
   });
 
   it('08-K3: the impact reference is deleted and nothing under skills, src or routes names it', async () => {

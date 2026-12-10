@@ -65,7 +65,7 @@ describe('review route on ts-source-regression (08-I3)', () => {
       assert.equal(t.runner.calls.length, 0, 'the fixture configures no check with a file form, so the route runs none');
       assert.doesNotMatch(done.text, /review --task/);
       const brief = (await readFile(path.join(t.root, '.ambicode', 'reviews', TASK, 'steps', 'work-review-agent.md'), 'utf8')).match(/brief: (.*brief\.md)/)![1]!;
-      assert.match(await readFile(brief, 'utf8'), /No check recorded for this task/);
+      assert.deepEqual((await t.ledger()).filter((entry) => entry.kind === 'check'), []);
 
       await writeFile(path.join(path.dirname(brief), 'answer.json'), '```json\n{"findings":[],"coverageNotes":["read src/index.ts"]}\n```');
       const readback = await t.answerNext();
@@ -101,8 +101,8 @@ describe('review route on ts-source-regression (08-I3)', () => {
       assert.doesNotMatch(lines.join('\n'), /\{"candidates"/);
       assert.ok((await t.ledger()).some((entry) => entry.kind === 'map'), 'the review map is recorded in the ledger');
       const brief = (await readFile(path.join(steps, 'work-review-agent.md'), 'utf8')).match(/brief: (.*brief\.md)/)![1]!;
-      const row = (await readFile(brief, 'utf8')).split('\n').find((line) => line.startsWith('- src/other.js'));
-      assert.equal(row, '- src/other.js (related: next to math.js)');
+      const row = (await readFile(brief, 'utf8')).split('\n').find((line) => line.startsWith('Compare with:'));
+      assert.equal(row, 'Compare with: src/other.js');
     } finally {
       await t.dispose();
     }

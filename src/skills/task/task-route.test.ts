@@ -59,7 +59,7 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
   it('07-R1: the shipped route declares its steps in order, the raised registry gates and 6 model steps', async () => {
     await withTask(async (t) => {
       const def = t.fx.routes.route('task')!;
-      assert.deepEqual(def.steps.map((step) => step.id), ['fetch', 'start', 'ground', 'map', 'rules', 'tests', 'red', 'change', 'format', 'checks-offer', 'brief', 'review-agent', 'review-record', 'review-run', 'fix', 'scope-checks', 'report-step']);
+      assert.deepEqual(def.steps.map((step) => step.id), ['fetch', 'start', 'ground', 'map', 'rules', 'tests', 'red', 'change', 'format', 'brief', 'review-agent', 'review-record', 'review-run', 'fix', 'scope-checks', 'report-step']);
       assert.equal(def.steps.filter((step) => step.actor === 'model').length, 5);
       assert.ok(t.fx.routes.gate('check-only-unauthorized') != null);
       for (const gone of ['review-checks', 'scope-expanding']) assert.equal(t.fx.routes.gate(gone) ?? null, null, `${gone} is not a gate`);
@@ -99,6 +99,23 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
     await withTask(async (t) => {
       await finished(t, 1);
       assert.equal((await t.start({ text: UNNAMED })).position, 'change', 'a request with no plan has no iterations to run out of');
+    });
+  });
+
+  it('a new plan note on a task that finished its plan starts at iteration 1 of the new plan, not iterations-complete', async () => {
+    const plan = '.ambicode/tasks/ord-7/plan.md';
+    await withTask(async (t) => {
+      await t.fx.repo.write(plan, '---\nstatus: accepted\n---\n\n# Plan A\n\n## Iteration 1\nAdd the guard.\n');
+      await t.fx.runtime.fs.mkdirp(t.dir);
+      const append = (entry: { kind: string; [field: string]: unknown }) => appendLedger(t.fx.runtime.fs, t.dir, t.fx.runtime.clock.now(), entry);
+      await append({ kind: 'note', note: 'plan', path: plan, contentHash: 'sha256:a' });
+      await append({ kind: 'step', route: 'done-a', step: 'start', actor: 'code', status: 'completed', cause: 'start', iteration: 1 });
+      await append({ kind: 'exit', route: 'done-a', reason: 'done' });
+      await t.fx.repo.write(plan, '---\nstatus: accepted\n---\n\n# Plan B\n\n## Iteration 1\nSeed the reduce.\n');
+      await append({ kind: 'note', note: 'plan', path: plan, contentHash: 'sha256:b' });
+      assert.notEqual((await t.start({ text: UNNAMED })).position, 'complete');
+      assert.match(await t.work(), /iteration 1 of 1\n\n# Plan B\n\n## Iteration 1\nSeed the reduce\./);
+      assert.notEqual((await t.kinds('exit')).at(-1)?.['reason'], 'iterations-complete');
     });
   });
 
@@ -180,14 +197,14 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
       const marker = path.join(t.fx.scratchpad, HOOK_STATE_DIR_NAME, TESTS_FILE);
       const red = (key: string, files: string[]) => ({ kind: 'check', key, files, exit: 1, phase: 'red', output: '.ambicode/tasks/ord-7/checks/app-unit_0.log', bytes: 0, ms: 3 });
       await t.start();
+      await t.edit();
       await t.check('red', null, 1);
       await t.append(red('app/lint', ['src/a.spec.ts']));
       await t.next();
       assert.equal(await readFile(marker, 'utf8'), `${path.join(await realpath(t.fx.repo.root), 'src', 'a.spec.ts')}\n`);
       assert.equal((await t.kinds('limit')).filter((entry) => entry['which'] === 'tests-marker').length, 0);
       await t.append(red('app/e2e', Array.from({ length: 1200 }, (_, index) => `src/features/module-${String(index).padStart(4, '0')}/component.spec.ts`)));
-      await t.next();
-      await t.next();
+      await t.review([finding({ id: 'F1' })]); // lands on fix: a route that ended writes no marker
       const limits = (await t.kinds('limit')).filter((entry) => entry['which'] === 'tests-marker');
       assert.deepEqual(limits.map((entry) => Number(entry['count']) > 65536 && entry['cap']), [65536]);
       assert.match(gapsOf(await t.ledger()).join('\n'), /The tests marker is \d+ bytes, past the 65536 the guard reads: edits to the recorded tests are not denied/);
@@ -275,12 +292,12 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
   });
 
   it('a plan with only a runnable typecheck key that has a file form skips tests and red: change gets the no-test text, and Not verified says the tests step was skipped because no key is marked tests: true', async () => {
-    // The fixture pack forbids `lint`; an unlisted key runs, so this key is runnable (baseline runnable 1, full 0), the case the old "any key with a file form" rule sent to the tests step.
+    // The fixture pack forbids `lint`; an unlisted key runs, so this key is runnable (baseline runnable 1), the case the old "any key with a file form" rule sent to the tests step.
     const lintOnly = CHECK_CONFIG.replace(/ {4}checks:\n(?: {6}.*\n)+/, '    checks: { typecheck: { all: "tsc --noEmit", file: "tsc {file}" } }\n');
     await withTask(async (t) => {
       const first = await t.start();
       assert.equal(first.position, 'change');
-      assert.deepEqual([(await t.kinds('baseline'))[0]?.['runnable'], (await t.kinds('baseline'))[0]?.['full'], (await t.kinds('baseline'))[0]?.['tests']], [1, 0, 0]);
+      assert.deepEqual([(await t.kinds('baseline'))[0]?.['runnable'], (await t.kinds('baseline'))[0]?.['tests']], [1, 0]);
       const skipped = (await t.kinds('step')).filter((entry) => entry['status'] === 'skipped').map((entry) => entry['step']);
       assert.ok(skipped.includes('tests') && skipped.includes('red'), skipped.join(' '));
       const runnable = section(await t.work(), 'checks.runnable');
@@ -407,8 +424,7 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
       assert.ok(!t.fx.routes.route('task')!.steps.some((step) => step.id === 'write'), 'the route has no model step that writes the report');
       await t.start({ text: NAMED, noReview: true });
       await t.edit();
-      let after = await t.check('green', null);
-      if (after.position === 'checks-offer') after = await t.hook('checks-offer', 'skip — verification incomplete');
+      const after = await t.check('green', null);
       assert.equal(after.position, 'complete');
       assert.deepEqual((await t.kinds('exit')).map((entry) => entry['reason']), ['done']);
       assert.deepEqual((await t.kinds('step')).filter((entry) => entry['step'] === 'write'), [], 'no write step was launched');
@@ -523,17 +539,17 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
     await withTask(async (t) => {
       await t.start();
       await t.edit();
-      assert.equal((await t.next()).position, 'checks-offer');
+      assert.equal((await t.next()).position, 'review-agent');
       assert.equal((await t.kinds('baseline'))[0]?.['runnable'], 3);
     }, { config: CHECK_CONFIG });
   });
 
-  it('07-R7/07-V4: headless starts no review and waits for no one; brief, review-agent, review-run and fix are skipped, checks-offer takes its skip default, no review runs, and the report states the review was not run', async () => {
+  it('07-R7/07-V4: headless starts no review and waits for no one; brief, review-agent, review-run and fix are skipped, no question is raised, no review runs, and the report states the review was not run', async () => {
     await withTask(async (t) => {
       const write = await toOffer(t, { headless: true });
       assert.equal(write.position, 'complete');
-      assert.deepEqual((await prints(t)).map((entry) => entry['gate']), ['checks-offer'], 'the full key is asked and takes its default; nothing else is');
-      assert.deepEqual((await t.kinds('default-taken')).map((entry) => [entry['gate'], entry['via']]), [['checks-offer', 'headless']]);
+      assert.deepEqual(await prints(t), [], 'nothing is asked');
+      assert.deepEqual(await t.kinds('default-taken'), []);
       const skipped = (await t.kinds('step')).filter((entry) => entry['status'] === 'skipped').map((entry) => entry['step']);
       assert.ok(['brief', 'review-agent', 'review-record', 'review-run', 'fix'].every((step) => skipped.includes(step)), skipped.join(' '));
       assert.equal((await t.kinds('review')).length, 0);
@@ -544,11 +560,11 @@ describe('task route (07-R, 07-V, 07-G)', { concurrency: 4 }, () => {
   it('an interactive run that names an iteration reviews it with no question; a headless one raises no review question and runs none', async () => {
     await withTask(async (t) => {
       assert.equal((await toOffer(t, { text: NAMED })).position, 'review-agent');
-      assert.deepEqual((await prints(t)).map((entry) => entry['gate']), ['checks-offer'], 'the full key is the only question');
+      assert.deepEqual(await prints(t), [], 'no question');
     });
     await withTask(async (t) => {
       assert.equal((await toOffer(t, { text: NAMED, headless: true })).position, 'complete');
-      assert.deepEqual((await prints(t)).map((entry) => entry['gate']), ['checks-offer'], 'the full key is the only question');
+      assert.deepEqual(await prints(t), [], 'no question');
       assert.equal((await t.kinds('review')).length, 0);
     });
   });
@@ -649,6 +665,7 @@ describe('task route: the implementer invariants', { concurrency: 4 }, () => {
   it('route next at a delegated step with no produces ends it, and the work file keeps the brief and the runnable checks', async () => {
     await withTask(async (t) => {
       await t.start();
+      await t.edit();
       const again = await t.next({ cause: 'route-next' });
       assert.notEqual(again.position, 'change', 'change produces nothing: route next ends it');
       assert.match(await t.work(), /## checks\.runnable\n[\s\S]*## brief\n/);
@@ -679,9 +696,49 @@ describe('task route: the implementer invariants', { concurrency: 4 }, () => {
       assert.equal((await t.review([finding({ id: 'F1' })])).position, 'fix');
       await t.held('green');
       await t.next();
-      await t.hook('review-again', 'skip');
       assert.deepEqual((await t.kinds('format')).map((entry) => entry['outcome']), ['failed', 'formatted']);
       assert.doesNotMatch(gapsOf(await t.ledger()).join('\n'), /not formatted|format run of/);
+    });
+  });
+
+  it('(b) review findings send the implementer once; the report step then proceeds with no question, and the report says the fix was not re-reviewed', async () => {
+    await withTask(async (t) => {
+      await t.start();
+      await t.edit();
+      await t.check('green', null);
+      assert.equal((await t.review([finding({ id: 'F1' })])).position, 'fix');
+      await t.held('green');
+      assert.equal((await t.next()).position, 'complete');
+      assert.deepEqual(await prints(t), []);
+      assert.equal(await delivered(t, 'fix'), 1);
+      assert.equal((await t.kinds('review')).filter((entry) => entry['stage'] === 'recorded').length, 1, 'one review');
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
+      assert.match(await readFile(path.join(t.dir, 'report.md'), 'utf8'), /\nNot verified\n(?:- .*\n)*- fix not re-reviewed/);
+    });
+  });
+
+  it('(e) the fix threshold: a low and a high finding send only the high one to fix; the low one is listed under "not fixed, for the author"; a low one alone ends the route with no fix round', async () => {
+    await withTask(async (t) => {
+      await t.start();
+      await t.edit();
+      await t.check('green', null);
+      assert.equal((await t.review([finding({ id: 'LOW1', risk: 'low', problem: 'rename the helper' }), finding({ id: 'HIGH1', risk: 'high' })])).position, 'fix');
+      const work = await t.work('fix');
+      assert.match(work, /HIGH1 src\/orders\.ts:2/);
+      assert.doesNotMatch(work, /LOW1/);
+      await t.held('green');
+      assert.equal((await t.next()).position, 'complete');
+      const report = await readFile(path.join(t.dir, 'report.md'), 'utf8');
+      assert.match(report, /\nReview\n(?:- .*\n)*- not fixed, for the author: LOW1 src\/orders\.ts:2 — rename the helper\n/);
+      assert.doesNotMatch(report, /not fixed, for the author: HIGH1/);
+    });
+    await withTask(async (t) => {
+      await t.start();
+      await t.edit();
+      await t.check('green', null);
+      assert.equal((await t.review([finding({ id: 'LOW1', risk: 'low' })])).position, 'complete');
+      assert.equal(await delivered(t, 'fix'), 0);
+      assert.match(await readFile(path.join(t.dir, 'report.md'), 'utf8'), /- 1 finding, none sent to fix\n- not fixed, for the author: LOW1 /);
     });
   });
 
@@ -692,22 +749,6 @@ describe('task route: the implementer invariants', { concurrency: 4 }, () => {
       await t.check('green', null);
       assert.equal((await t.review([])).position, 'complete');
       assert.equal((await t.kinds('format')).length, 1);
-    });
-  });
-
-  it('bug 1: after a second review round with a code revise the work file still names the latest findings', async () => {
-    await withTask(async (t) => {
-      await t.start();
-      await t.edit();
-      await t.check('green', null);
-      await t.review([finding({ id: 'F1' })]);
-      await t.held('green');
-      await t.next();
-      await t.hook('review-again', 'run');
-      await t.review([finding({ id: 'F2' })]);
-      const work = await t.work('fix');
-      assert.match(work, /F2 /);
-      assert.doesNotMatch(work, /F1 /, 'the earlier round is not the latest findings');
     });
   });
 
@@ -899,14 +940,14 @@ describe('task route: the implementer hold, second review', { concurrency: 4 }, 
   const check = (t: Fixture) => runCheckCommand(t.fx.runtime, parseArgs('check', ['--task', 'ord-7', '--name', 'unit', '--file', 'src/a.spec.ts', '--phase', 'green'], CHECK_OPTIONS));
   const chainOf = async (t: Fixture) => buildChain(await t.ledger(), (await t.ledger()).find((entry) => entry.kind === 'route')!);
 
-  it('item 3: a check is held at a delegated step, even after its green, and no longer once the route asked its own next question', async () => {
+  it('item 3: a check is held at a delegated step, even after its green, and the route ends when its next runs', async () => {
     await withTask(async (t) => {
       await atFix(t);
       await t.held('green');
       assert.equal((await check(t)).next, undefined, 'the subagent is still in flight at fix');
       await t.next({ cause: 'route-next' });
-      assert.equal((await t.kinds('gate')).at(-1)?.['gate'], 'review-again');
-      assert.notEqual((await check(t)).next, undefined, 'at review-again the main session is in charge: the check advances the route');
+      assert.deepEqual(await t.kinds('gate'), [], 'no question follows the fix');
+      assert.equal((await t.kinds('exit')).at(-1)?.['reason'], 'done');
     });
   });
 
@@ -918,7 +959,7 @@ describe('task route: the implementer hold, second review', { concurrency: 4 }, 
       await t.append({ kind: 'step', route: 'another-route', step: 'format', actor: 'code', status: 'completed', cause: 'check' });
       assert.equal(delegatedStepOf(t.fx.routes.route('task')!, await chainOf(t))?.id, 'change');
       assert.equal((await check(t)).next, undefined, 'held by this chain\'s position, not by the ledger\'s last line');
-      assert.match((await t.next()).text, /\[ambicode gate checks-offer /);
+      assert.match((await t.next()).text, /Independent review/);
     });
   });
 

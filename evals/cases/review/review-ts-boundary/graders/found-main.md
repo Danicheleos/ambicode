@@ -1,7 +1,9 @@
 ---
-type: regex
-pattern: '(?:(?<![\w-])charge-late-fees\.ts[:\s(,#L`*]{0,6}(?:[Ll]ines?\s+)?(?:\d+(?:\s*[-–]\s*L?\d+)?\s*(?:,|;|and|&)\s*L?)*(?<!\d)(?:(?:1|2|3|4|5)(?!\d)(?!\d))|(?:(?<![A-Za-z0-9_])(?:fees/late\.js|lending/domain)(?![A-Za-z0-9_])[\s\S]{0,200}?(?<![\w/.-])(?:[iI][nN][dD][eE][xX]|[iI][nN][tT][eE][rR][nN][aA][lL]|[bB][oO][uU][nN][dD][aA][rR][yY]|[cC][oO][nN][tT][eE][xX][tT]|[dD][eE][eE][pP]|[rR][uU][lL][eE]|[eE][nN][cC][aA][pP][sS][uU][lL][aA][tT][iI][oO][nN])(?![\w/-]|\.\w)|(?<![\w/.-])(?:[iI][nN][dD][eE][xX]|[iI][nN][tT][eE][rR][nN][aA][lL]|[bB][oO][uU][nN][dD][aA][rR][yY]|[cC][oO][nN][tT][eE][xX][tT]|[dD][eE][eE][pP]|[rR][uU][lL][eE]|[eE][nN][cC][aA][pP][sS][uU][lL][aA][tT][iI][oO][nN])(?![\w/-]|\.\w)[\s\S]{0,200}?(?<![A-Za-z0-9_])(?:fees/late\.js|lending/domain)(?![A-Za-z0-9_])))'
-match: contains
-target: { source: file, path: .ambicode/reviews/rev-1/1/report.txt }
+type: llm
+focus: { source: file, path: .ambicode/reviews/rev-1/1/answer.json }
 weight: 2
 ---
+
+A reviewer examined an uncommitted change. One real problem in it: billing imports lateFee from lending/domain/fees/late.js, past lending/index.ts, against the team rule on context imports.
+It sits at src/contexts/billing/application/charge-late-fees.ts:2-2.
+Below is the reviewer's output. Judge only the `findings` array; ignore every other field (coverageNotes, assessment, files). PASS if one of its findings reports this problem, in its own words, at that file (the line may differ) or with no location. FAIL if no finding reports it, if it is called acceptable, or if the change is called clean. Answer with the finding that decides it.

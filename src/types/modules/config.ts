@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Runtime } from '../composition.ts';
 import type { CommandContext } from '../harness.ts';
+import { Risk } from '../primitives.ts';
 
 const RelativePath = z
   .string()
@@ -58,6 +59,7 @@ export const AmbicodeConfig = z.strictObject({
     }),
     review: z.strictObject({
       ...Run,
+      /** Accepted so an existing config still parses; nothing reads it, the number of findings is not limited. */
       maxFindings: Limit,
       maxChangedFiles: Limit,
       maxChangedLines: Limit,
@@ -70,7 +72,8 @@ export const AmbicodeConfig = z.strictObject({
        */
       excludePaths: z.array(Name).default([]),
     }),
-    task: z.strictObject({ ...Run, checkTimeoutSeconds: PositiveInt }),
+    /** The lowest risk of a review finding the fix step takes; the ones below stay in the report for the author. Absent: `medium`, applied in the task route. */
+    task: z.strictObject({ ...Run, checkTimeoutSeconds: PositiveInt, fixThreshold: Risk.optional() }),
     plan: z.strictObject(Run),
     investigate: z.strictObject(Run),
     rules: z.strictObject(Run),

@@ -155,7 +155,8 @@ test('test files are told apart from product code by unambiguous markers only', 
 });
 
 
-test('measureInput adds requirement bytes to the model input and nothing else', () => {
-  const measured = measureInput([], 'x'.repeat(10), { requirementBytes: 5 });
-  assert.equal(measured.contextBytes, 15);
+test('requirement content counts toward the model input limit', () => {
+  const limits = { ...NO_LIMITS, maxContextBytes: 12 };
+  assert.doesNotThrow(() => enforceReviewInputLimits(measureInput([], 'x'.repeat(10), { requirementBytes: 0 }), limits));
+  assert.throws(() => enforceReviewInputLimits(measureInput([], 'x'.repeat(10), { requirementBytes: 5 }), limits), { code: 'input-too-large' });
 });

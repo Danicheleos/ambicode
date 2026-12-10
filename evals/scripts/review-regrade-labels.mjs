@@ -1,6 +1,6 @@
 // Labelled findings for the offline matcher: [case, finding text, acceptable issue ids]. `[]` means the finding reports none of the
 // known issues; a trailing `?` on an id (`main?`) means that id or none is acceptable. Taken from the audit probes of 2026-10-21
-// (remarks that the regex graders credited to the wrong issue or missed), plus one paraphrase per truth issue (see labelledSet).
+// (remarks that are easy to credit to the wrong issue or to miss), plus one paraphrase per truth issue (see labelledSet).
 export const PROBE_LABELS = [
   ['review-go-swallowed-error', 'There is no test where Advance returns an error.', ['s2']],
   ['review-go-swallowed-error', 'Advance returns an error that is swallowed; a test would have caught it.', ['main']],

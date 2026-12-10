@@ -91,7 +91,7 @@ and rebuilds an index from an older HEAD when the last build was fast.
 The search map (`ambicode search map`: a legend and the
 ranked candidates, with limitations) is built by the `investigate`, `plan`,
 `task` and `review` routes (`search.map(review)` in the review route's `brief` step and the task route's review step) and arrives in a step the `UserPromptSubmit` hook injects when you
-type `/ambicode:<skill> …`. There is no navigator agent and no generated addon
+type `/ambicode:<skill> …`, except in the review route: the hook stops before `brief`, and the map and the checks run when the model calls `route next`. There is no navigator agent and no generated addon
 script: the map is CLI code over `folders.jsonl` and `git grep`. Its
 offline bench is described in `evals/README.md`.
 The installed plugin itself remains in Claude's plugin storage.

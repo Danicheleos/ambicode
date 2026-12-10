@@ -1,7 +1,7 @@
 import type { Outcome, Publication } from '#modules/review/publication/publication';
 import type { Finding, FindingLocation, ReviewResult } from '#types/modules/review';
 import type { DiffFile } from '#types/platform/git';
-import { attentionNotes, checkLine, emptyFindingsNotice, findingPath, placeLabel, POINT_LABEL, scopeNotes } from './report.ts';
+import { attentionNotes, checkLine, emptyFindingsNotice, findingPlace, placeLabel, POINT_LABEL, scopeNotes } from './report.ts';
 
 const STYLE = ':root{color-scheme:dark}body{background:#0d1117;color:#c9d1d9;font:15px/1.55 system-ui,sans-serif;max-width:64rem;margin:0 auto;padding:1.5rem 1rem 0}a{color:#58a6ff}h1{font-size:1.5rem;margin:0 0 .25rem}h2{font-size:1.1rem;margin-top:2rem}code,pre{font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.meta{color:#8b949e}article{background:#161b22;border:1px solid #30363d;border-left:4px solid #6e7681;border-radius:8px;padding:.75rem 1rem 1rem;margin:1rem 0}article.risk-high{border-left-color:#f85149}article.risk-medium{border-left-color:#d29922}article.risk-low{border-left-color:#3fb950}h3{margin:.4rem 0}.tag{display:inline-block;border-radius:1em;padding:0 .6em;font-size:.8rem;font-weight:600;background:#30363d}.tag.risk-high{background:#da3633;color:#fff}.tag.risk-medium{background:#9e6a03;color:#fff}.tag.risk-low{background:#238636;color:#fff}pre{background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:.5rem;overflow:auto;margin:.5rem 0}.code{border:1px solid #30363d;border-radius:6px;margin:.5rem 0;background:#0d1117}.code pre{border:0;margin:0;border-radius:0}.code .full{max-height:32em;overflow:scroll}.code summary{padding:.25rem .5rem;cursor:pointer;color:#8b949e}.l{display:block;white-space:pre;min-height:1.45em}.l i{display:inline-block;min-width:3.5ch;padding-right:1ch;text-align:right;color:#6e7681;font-style:normal;user-select:none}.l.add{background:#12261e}.l.del{background:#2d1517}.l.hunk{color:#8b949e;background:#161b22}.l.hit{outline:2px solid #d29922;outline-offset:-2px;background:#3a2f0b}textarea{width:100%;box-sizing:border-box;min-height:7rem;font:inherit;background:#0d1117;color:inherit;border:1px solid #30363d;border-radius:6px;padding:.5rem}.actions{position:sticky;bottom:0;display:flex;gap:.75rem;flex-wrap:wrap;background:#0d1117;border-top:1px solid #30363d;padding:.75rem 0;margin-top:1rem}button{font:inherit;font-weight:600;border-radius:6px;border:1px solid #30363d;padding:.45rem 1rem;background:#21262d;color:#c9d1d9;cursor:pointer}button.primary{background:#238636;border-color:#2ea043;color:#fff}.attention li,.scope li{margin:.3rem 0}.scope{margin-top:2rem}.scope summary{cursor:pointer;color:#8b949e}table{border-collapse:collapse;width:100%}td{border-top:1px solid #30363d;padding:.35rem .5rem;vertical-align:top}.point-missed td:first-child{color:#f85149}.point-cannot-verify td:first-child{color:#d29922}details ul{margin:.25rem 0;color:#8b949e}';
 
@@ -55,7 +55,7 @@ const linked = (html: string, url: string | null): string => (url === null ? htm
 
 /** Publishing is offered for a merge request only: `publication` is its record, or null for a local review. */
 function findingHtml(finding: Finding, number: number, publication: Publication | null, files: readonly DiffFile[], placeUrl: (location: FindingLocation) => string | null): string {
-  const place = `${findingPath(finding)}:${finding.location.line}`;
+  const place = findingPlace(finding);
   const entry = publication?.findings[String(number)];
   const posted = entry?.status === 'posted';
   const state = posted ? `<b>#${number}</b> <span class="meta">posted${entry.discussion === null ? '' : ` (discussion ${escape(entry.discussion)})`}</span>`
@@ -163,7 +163,7 @@ export function renderReviewPage(result: ReviewResult, csrf: string, publication
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${heading}</title><style>${STYLE}</style></head><body>
 <p class="meta"><a href="/">All reviews</a></p>
 <h1>${heading}</h1>
-${link}${requirementLinks}${publication === null ? `${list}
+${link}${requirementLinks}${result.assessment === null ? '' : `<section class="assessment"><h2>Assessment</h2><p>${escape(result.assessment)}</p></section>`}${publication === null ? `${list}
 <div class="actions">${close}</div>` : `<form id="publish" method="post" action="${base}/publish">${token}
 ${list}
 <div class="actions"><button type="submit" class="primary">Publish</button>${close}</div>
