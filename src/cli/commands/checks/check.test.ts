@@ -117,7 +117,7 @@ async function atTwoProjects(engineLint = '"true {file}"') {
   const root = path.join(scratch, 'repo');
   await materialize(fixtureByName('ts-feature-boundary'), root, { ambicodeInit: true });
   const config = path.join(root, '.ambicode', 'config.yaml');
-  const project = (id: string, lint: string) => [`  - id: ${id}`, `    root: ${id}`, '    paths: []', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    checks:', `      lint: { all: null, file: ${lint} }`].join('\n');
+  const project = (id: string, lint: string) => [`  - id: ${id}`, `    root: ${id}`, '    paths: []', '    checks:', `      lint: { all: null, file: ${lint} }`].join('\n');
   const text = await readFile(config, 'utf8');
   await writeFile(config, `${text.slice(0, text.indexOf('projects:'))}projects:\n${project('dashboard', '"true {file}"')}\n${project('engine', engineLint)}\n`);
   // A check runs in its project's root, so the roots must exist.

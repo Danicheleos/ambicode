@@ -57,7 +57,7 @@ describe('investigate route (03-I1, 03-I2)', () => {
   });
 
   it('several configured projects: the route starts without asking which one, and the map covers every project in one entry', async () => {
-    const two = `${CONFIG}\n  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }`;
+    const two = `${CONFIG}\n  - { id: web, root: "web", paths: [web/] }`;
     const { fx, start } = await investigation(two);
     try {
       const first = await start();

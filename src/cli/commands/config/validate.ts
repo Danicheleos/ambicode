@@ -35,7 +35,7 @@ function configWarnings(config: AmbicodeConfig, trackedFiles: readonly string[])
   })];
 }
 
-/** `scout` hands the init skill the exact settings for the Agent call; it never re-reads the YAML by eye. The zod schema is the one source of truth; this lists every issue at once so one corrective Write can fix them all. */
+/** The zod schema is the one source of truth; this lists every issue at once so one corrective Write can fix them all. */
 export const configValidateCommand: CliCommand = {
   name: 'config validate',
   summary: `Check ${CONFIG_FILE} against the schema.`,
@@ -44,10 +44,8 @@ export const configValidateCommand: CliCommand = {
     const { git, repositoryRoot } = await openRepository(runtime);
     let issues: string[] = [];
     let warnings: string[] = [];
-    let scout: { model: string; effort: string } | undefined;
     try {
       const config = parseConfig(await runtime.fs.readText(path.join(repositoryRoot, CONFIG_FILE)));
-      scout = { model: config.skills.init.scout.model, effort: config.skills.init.scout.effort };
       const tracked = await git.listFiles(null);
       warnings = configWarnings(config, tracked);
     } catch (error) {
@@ -55,6 +53,6 @@ export const configValidateCommand: CliCommand = {
       issues = isAmbicodeError(error) ? (error.details.length > 0 ? error.details : [error.message]) : [`${CONFIG_FILE}: missing`];
     }
     await recordInit(runtime, args.value('task'), 'config validate', issues.length > 0 ? `${issues.length} problems` : warnings.length > 0 ? `ok, ${warnings.length} warnings` : 'ok');
-    return { text: issues.length === 0 && warnings.length === 0 ? 'ok' : [...issues, ...warnings].join('\n'), data: { ok: issues.length === 0, issues, warnings, ...(scout && { scout }) }, exitCode: issues.length === 0 ? 0 : 1 };
+    return { text: issues.length === 0 && warnings.length === 0 ? 'ok' : [...issues, ...warnings].join('\n'), data: { ok: issues.length === 0, issues, warnings }, exitCode: issues.length === 0 ? 0 : 1 };
   },
 };

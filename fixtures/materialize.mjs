@@ -104,22 +104,18 @@ async function configFor(destination, wires, policyFiles = [], stackPacks = []) 
       checks[slot] = { all: command.replace(' {file}', ''), file: command, ...(slot === 'unit' ? { tests: true } : {}) };
     }
   }
-  const python = await access(path.join(destination, 'pyproject.toml')).then(() => true, () => false);
-  const run = { model: 'sonnet', effort: 'medium', timeoutMinutes: 15 };
+  const run = { model: 'sonnet', effort: 'medium' };
   return {
     schemaVersion: SUPPORTED_SCHEMA_VERSION,
-    id: 'app',
     context: { maxTotalTokens: 24000 },
     skills: {
-      init: { ...run, scout: run },
-      review: { ...run, maxFindings: null, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] },
+      init: { scout: run },
+      review: { ...run, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] },
       task: { ...run, checkTimeoutSeconds: 120 },
       plan: run,
-      investigate: run,
-      rules: run,
     },
-    requirements: { runtimes: {}, mcps: [], lsps: [], env: [] },
-    projects: [{ id: 'app', root: '.', paths: [], ecosystem: { languages: [python ? 'python' : 'typescript'], frameworks: [], packageManager: null }, include: [], exclude: [], ignored, packs: ['builtin/common-design', 'builtin/common-code', 'builtin/common-errors', 'builtin/common-security', 'builtin/common-verification', 'builtin/common-checks', ...stackPacks], policyFiles, commands: {}, checks }],
+    requirements: { mcps: [] },
+    projects: [{ id: 'app', root: '.', paths: [], include: [], exclude: [], ignored, packs: ['builtin/common-design', 'builtin/common-code', 'builtin/common-errors', 'builtin/common-security', 'builtin/common-verification', 'builtin/common-checks', ...stackPacks], policyFiles, commands: {}, checks }],
   };
 }
 

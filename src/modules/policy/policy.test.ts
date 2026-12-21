@@ -23,7 +23,6 @@ function project(overrides: Partial<ProjectConfig> = {}): ProjectConfig {
     id: 'web',
     root: 'apps/web',
     paths: [],
-    ecosystem: { languages: ['typescript'], frameworks: [], packageManager: null },
     include: [],
     exclude: [],
     ignored: [],

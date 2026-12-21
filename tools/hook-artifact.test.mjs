@@ -41,24 +41,20 @@ function git(args, cwd) {
   });
 }
 
-const RUN = 'model: sonnet, effort: medium, timeoutMinutes: 15';
+const RUN = 'model: sonnet, effort: medium';
 const CONFIG = [
   `schemaVersion: ${SUPPORTED_SCHEMA_VERSION}`,
-  'id: app',
   'context: { maxTotalTokens: 24000 }',
   'skills:',
-  `  init: { ${RUN}, scout: { ${RUN} } }`,
-  `  review: { ${RUN}, maxFindings: null, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] }`,
+  `  init: { scout: { ${RUN} } }`,
+  `  review: { ${RUN}, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] }`,
   `  task: { ${RUN}, checkTimeoutSeconds: 120 }`,
   `  plan: { ${RUN} }`,
-  `  investigate: { ${RUN} }`,
-  `  rules: { ${RUN} }`,
-  'requirements: { runtimes: {}, mcps: [], lsps: [], env: [] }',
+  'requirements: { mcps: [] }',
   'projects:',
   '  - id: app',
   '    root: .',
   '    paths: [src/]',
-  '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }',
   '    packs: [PACKS]',
   '    policyFiles: [POLICY]',
   '    commands: {}',
@@ -153,7 +149,9 @@ describe('built-artifact regression: ambicode hook (P2.4 correction G/H)', () =>
         for (const entry of matcher.hooks) {
           assert.equal(entry.type, 'command');
           assert.equal(entry.command, 'node');
-          if (event === 'PreToolUse') {
+          if (event === 'PreToolUse' && matcher.matcher === 'Agent|Task') {
+            assert.deepEqual(entry.args, ['${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs', 'hook']);
+          } else if (event === 'PreToolUse') {
             assert.deepEqual(entry.args, ['${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs']);
             if (matcher.matcher === 'Bash') assert.match(entry.if, /^Bash\((git \*|glab mr\*|\*\.ambicode\/\*|\*ambicode\.mjs\*|rm \*|\*--include=\*|\*--exclude=\*|\*--exclude-dir=\*|cat \*|sed \*|head \*|tail \*)\)$/, 'the guard must not spawn for every Bash call');
             else assert.ok(['Write|Edit|MultiEdit|NotebookEdit', 'Read'].includes(matcher.matcher), matcher.matcher);

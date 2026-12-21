@@ -27,7 +27,7 @@ async function materialized(): Promise<string> {
   assert.equal(outcome.exitCode, 0, outcome.stderr);
   await mkdir(path.join(destination, '.ambicode'), { recursive: true });
   // A pack that carries plan: the plan route stages policies like task and review.
-  await writeFile(path.join(destination, '.ambicode', 'config.yaml'), `${CONFIG.replace('packageManager: null }', 'packageManager: null }, packs: [builtin/common-design]')}\n`);
+  await writeFile(path.join(destination, '.ambicode', 'config.yaml'), `${CONFIG.replace('paths: [src/]', 'paths: [src/], packs: [builtin/common-design]')}\n`);
   return destination;
 }
 

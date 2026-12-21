@@ -8,9 +8,6 @@
         "cmd/",
         "internal/"
       ],
-      "languages": [
-        "go"
-      ],
       "packs": [
         "builtin/common-design",
         "builtin/common-code",

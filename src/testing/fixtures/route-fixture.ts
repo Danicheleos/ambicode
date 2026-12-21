@@ -18,26 +18,23 @@ import type { ProcessRunner } from '#types/platform/ports';
 import { KINDS, type LedgerEntry } from '#types/modules/evidence';
 import { HANDLER_NAMES, type Engine, type Handler, type HandlerRegistry, type RouteDef, type RouteRegistry, type StepMessage } from '#types/harness';
 
-const RUN = 'model: sonnet, effort: medium, timeoutMinutes: 15';
+const RUN = 'model: sonnet, effort: medium';
 
 /** Everything above `projects:`; the review limits are the ones tests assert against. */
 export const CONFIG_HEAD = [
-  'schemaVersion: 5',
-  'id: repo',
+  'schemaVersion: 6',
   'baseline: origin/main',
   'context: { maxTotalTokens: 24000 }',
   'skills:',
-  `  init: { ${RUN}, scout: { ${RUN} } }`,
-  `  review: { ${RUN}, maxFindings: 7, maxChangedFiles: 50, maxChangedLines: 2000, maxContextBytes: 524288, excludePaths: [] }`,
+  `  init: { scout: { ${RUN} } }`,
+  `  review: { ${RUN}, maxChangedFiles: 50, maxChangedLines: 2000, maxContextBytes: 524288, excludePaths: [] }`,
   `  task: { ${RUN}, checkTimeoutSeconds: 120 }`,
   `  plan: { ${RUN} }`,
-  `  investigate: { ${RUN} }`,
-  `  rules: { ${RUN} }`,
-  'requirements: { runtimes: {}, mcps: [], lsps: [], env: [] }',
+  'requirements: { mcps: [] }',
   'projects:',
 ].join('\n');
 
-export const CONFIG = `${CONFIG_HEAD}\n  - { id: app, root: ".", paths: [src/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }`;
+export const CONFIG = `${CONFIG_HEAD}\n  - { id: app, root: ".", paths: [src/] }`;
 
 export interface RouteFixture {
   repo: TempRepo;

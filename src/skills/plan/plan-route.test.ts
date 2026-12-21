@@ -543,7 +543,7 @@ describe('06-R11 launch', { concurrency: 4 }, () => {
 
 describe('06-C7 several configured projects', { concurrency: 4 }, () => {
   it('06-C7: a plan starts without asking which project; the map covers and the policies run over every project', async () => {
-    const config = CONFIG.replace(/  - \{ id: app,.*\}$/, '  - { id: orders, root: "src/orders", paths: [src/orders/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }\n  - { id: invoices, root: "src/invoices", paths: [src/invoices/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }');
+    const config = CONFIG.replace(/  - \{ id: app,.*\}$/, '  - { id: orders, root: "src/orders", paths: [src/orders/] }\n  - { id: invoices, root: "src/invoices", paths: [src/invoices/] }');
     const plan = await planFixture({ shipped: true, config });
     try {
       assert.equal((await plan.start({ text: 'Add orderLimit' })).position, 'draft');

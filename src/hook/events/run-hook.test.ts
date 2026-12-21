@@ -79,6 +79,41 @@ describe('G/H: ambicode hook', () => {
     }
   });
 
+  it('PreToolUse on Agent sets the model and effort of each ambicode subagent from its skill in the config, keeps the rest of the input, and asks no permission', async () => {
+    const { repo, dispose } = await fixtureWithPack();
+    try {
+      const configPath = path.join(repo.root, '.ambicode', 'config.yaml');
+      let config = await nodeFileSystem.readText(configPath);
+      const set = (key: string, model: string, effort: string) => {
+        config = config.replace(new RegExp(`^  ${key}: .*$`, 'm'), (line) => line.replaceAll('model: sonnet, effort: medium', `model: ${model}, effort: ${effort}`));
+      };
+      set('init', 'haiku', 'low');
+      set('review', 'opus', 'low');
+      set('task', 'haiku', 'high');
+      set('plan', 'opus', 'high');
+      await nodeFileSystem.writeText(configPath, config);
+      const runtime = await createRuntime({ cwd: repo.root });
+      const launch = (subagentType: string, cwd = repo.root) =>
+        runHook(runtime, JSON.stringify({ hook_event_name: 'PreToolUse', session_id: randomUUID(), cwd, tool_name: 'Agent', tool_input: { description: 'd', prompt: 'p', subagent_type: subagentType, run_in_background: true } }));
+      const expected = { implementer: ['haiku', 'high'], 'test-writer': ['haiku', 'high'], reviewer: ['opus', 'low'], 'plan-critic': ['opus', 'high'], scout: ['haiku', 'low'] } as const;
+      for (const [agent, [model, effort]] of Object.entries(expected)) {
+        assert.deepEqual(await launch(`ambicode:${agent}`), {
+          hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { description: 'd', prompt: 'p', subagent_type: `ambicode:${agent}`, run_in_background: true, model, effort } },
+        }, agent);
+      }
+      assert.deepEqual(await launch('general-purpose'), {});
+      assert.deepEqual(await launch('reviewer'), {});
+      const bare = await TempRepo.create();
+      try {
+        assert.deepEqual(await launch('ambicode:implementer', bare.root), {}, 'a repository with no config');
+      } finally {
+        await bare.dispose();
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
   it('SessionStart and a plain prompt deliver nothing: the operating contract rides only with a route', async () => {
     const { repo, dispose } = await fixtureWithPack();
     try {

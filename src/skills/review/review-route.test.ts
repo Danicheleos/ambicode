@@ -259,7 +259,6 @@ describe('review route: the estimate gate (08-R4, 08-R5, S12, S14)', { concurren
       const second = `  - id: web
     root: "web"
     paths: [web/]
-    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }
     commands: { dev: "npm run dev" }
     checks:
       unit: { all: null, file: "true {file}" }

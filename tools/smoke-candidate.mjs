@@ -8,24 +8,20 @@ const packageVersion = JSON.parse(await readFile(new URL('../package.json', impo
 const candidateDir = path.resolve(process.argv[2] ?? path.join('dist', `ambicode-${packageVersion}`));
 const bundle = path.resolve(candidateDir, 'scripts/ambicode.mjs');
 
-const RUN = 'model: sonnet, effort: medium, timeoutMinutes: 15';
+const RUN = 'model: sonnet, effort: medium';
 const CONFIG = [
   `schemaVersion: ${SUPPORTED_SCHEMA_VERSION}`,
-  'id: app',
   'context: { maxTotalTokens: 24000 }',
   'skills:',
-  `  init: { ${RUN}, scout: { ${RUN} } }`,
-  `  review: { ${RUN}, maxFindings: null, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] }`,
+  `  init: { scout: { ${RUN} } }`,
+  `  review: { ${RUN}, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null, excludePaths: [] }`,
   `  task: { ${RUN}, checkTimeoutSeconds: 120 }`,
   `  plan: { ${RUN} }`,
-  `  investigate: { ${RUN} }`,
-  `  rules: { ${RUN} }`,
-  'requirements: { runtimes: {}, mcps: [], lsps: [], env: [] }',
+  'requirements: { mcps: [] }',
   'projects:',
   '  - id: app',
   '    root: .',
   '    paths: [src/]',
-  '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }',
   '    packs: [PACKS]',
   '    policyFiles: [POLICY]',
   '    commands: {}',

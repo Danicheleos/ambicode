@@ -7,9 +7,6 @@
       "paths": [
         "src/"
       ],
-      "languages": [
-        "typescript"
-      ],
       "packs": [
         "builtin/common-design",
         "builtin/common-code",

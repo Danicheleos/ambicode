@@ -30,7 +30,7 @@ describe('the task map is seeded from the iteration brief', () => {
 
 describe('several configured projects', () => {
   it('a task starts without asking which project; the map covers and the policies run over every project', async () => {
-    const t = await taskFixture({ config: `${CHECK_CONFIG}\n  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null } }` });
+    const t = await taskFixture({ config: `${CHECK_CONFIG}\n  - { id: web, root: "web", paths: [web/] }` });
     try {
       await t.start();
       assert.deepEqual((await t.kinds('gate')).map((entry) => entry['gate']), []);

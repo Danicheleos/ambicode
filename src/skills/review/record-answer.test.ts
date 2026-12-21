@@ -217,16 +217,6 @@ describe('recording the reviewer answer', () => {
     assert.deepEqual([entry['stage'], entry['status'], entry['findings']], ['recorded', 'partial', 1]);
   });
 
-  it('review.maxFindings is no limit: with 1 configured, an answer of 3 valid findings keeps all 3', async () => {
-    const t = await pending();
-    const configFile = path.join(t.root, '.ambicode', 'config.yaml');
-    const config = await readFile(configFile, 'utf8');
-    assert.ok(config.includes('maxFindings: null'), 'the fixture config carries the limit the test sets');
-    await writeFile(configFile, config.replace('maxFindings: null', 'maxFindings: 1'));
-    const out = await t.record(JSON.stringify({ findings: [t.finding(t.line), t.finding(t.line), t.finding(t.line)], coverageNotes: [] }));
-    assert.deepEqual([out.result.reviewer?.status, out.result.findings.length], ['ok', 3]);
-  });
-
   it('an answer whose every finding is at a bad line is a failed review: status error, no findings, the rejection printed', async () => {
     const t = await pending();
     const out = await t.record(`\`\`\`json\n${JSON.stringify({ findings: [t.finding(9998), t.finding(9999)], coverageNotes: [] })}\n\`\`\``);

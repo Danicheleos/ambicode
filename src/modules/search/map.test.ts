@@ -6,7 +6,7 @@ import { MAP_OPTIONS, mapCommand } from '#cli/commands/search/search';
 import { rankTerms, buildMap, LIST_FLOOR, MAP_LEGEND, TOP_ROWS } from './map.ts';
 
 
-const project = { id: 'app', root: '.', paths: [], ecosystem: { languages: ['typescript'], frameworks: [], packageManager: null }, include: [], exclude: [], commands: {}, packs: [], checks: {}, policyFiles: [] } as never;
+const project = { id: 'app', root: '.', paths: [], include: [], exclude: [], commands: {}, packs: [], checks: {}, policyFiles: [] } as never;
 const PROMPT = ['shortlist', 'harvest', 'shortlist'];
 
 async function repo(extra: Record<string, string> = {}): Promise<RouteFixture> {

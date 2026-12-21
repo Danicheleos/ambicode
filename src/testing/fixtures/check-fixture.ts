@@ -26,7 +26,6 @@ export const CHECK_CONFIG = `${CONFIG_HEAD}
     root: "."
     paths: [src/]
     policyFiles: [.ambicode/policies/cmds.yaml]
-    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }
     commands: { dev: "npm run dev" }
     checks:
       unit: { all: "jest", file: "jest {file}", tests: true }

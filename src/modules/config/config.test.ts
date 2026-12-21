@@ -17,13 +17,11 @@ async function sandbox(t: { after(fn: () => unknown): void }): Promise<string> {
   return directory;
 }
 
-const ECO = 'ecosystem: { languages: [typescript], frameworks: [], packageManager: null }';
-
 function withProjects(body: string, extra = ''): string {
   return `${CONFIG_HEAD}\n${body}${extra}`;
 }
 
-const ONE = `  - { id: app, root: ".", paths: [src/], ${ECO} }`;
+const ONE = `  - { id: app, root: ".", paths: [src/] }`;
 
 test('U01 an unknown field is an error rather than being ignored', () => {
   assert.throws(
@@ -33,26 +31,48 @@ test('U01 an unknown field is an error rather than being ignored', () => {
 });
 
 test('v5: a project that still carries rules is rejected as an unrecognized key', () => {
-  const body = `  - { id: app, root: ".", paths: [], ${ECO}, rules: [{ source: manual, rule: "r" }] }`;
+  const body = `  - { id: app, root: ".", paths: [], rules: [{ source: manual, rule: "r" }] }`;
   assert.throws(
     () => parseConfig(withProjects(body)),
     (error: Error & { code?: string; details?: string[] }) => error.code === 'config-invalid' && /rules/.test((error.details ?? []).join(' ')),
   );
 });
 
-test('older and newer schema versions: one config-invalid asking for init again, or too-new', () => {
-  for (const version of [1, 2, 3, 4]) {
+test('keys no code reads are refused as config-invalid: timeoutMinutes, review.maxFindings, init.model, skills.investigate, skills.rules', () => {
+  const old = (replace: [string, string]) => withProjects(ONE).replace(...replace);
+  const cases: [string, [string, string]][] = [
+    ['timeoutMinutes', ['plan: { model: sonnet, effort: medium }', 'plan: { model: sonnet, effort: medium, timeoutMinutes: 30 }']],
+    ['maxFindings', ['maxChangedFiles: 50', 'maxFindings: 7, maxChangedFiles: 50']],
+    ['model', ['  init: { scout:', '  init: { model: sonnet, effort: medium, scout:']],
+    ['investigate', ['  plan: ', '  investigate: { model: sonnet, effort: low }\n  plan: ']],
+    ['rules', ['  plan: ', '  rules: { model: sonnet, effort: medium }\n  plan: ']],
+  ];
+  for (const [key, change] of cases) {
+    const text = old(change);
+    assert.notEqual(text, withProjects(ONE), `the fixture still has the anchor for ${key}`);
     assert.throws(
-      () => parseConfig(withProjects(ONE).replace('schemaVersion: 5', `schemaVersion: ${version}`)),
+      () => parseConfig(text),
+      (error: Error & { code?: string; details?: string[] }) => error.code === 'config-invalid' && (error.details ?? []).join(' ').includes(key),
+      key,
+    );
+  }
+});
+
+test('older and newer schema versions: one config-invalid asking for init again, or too-new', () => {
+  const declare = (version: number) => withProjects(ONE).replace(/^schemaVersion: \d+$/m, `schemaVersion: ${version}`);
+  // 5 is the shape that still had `id`, `ecosystem`, `runtimes`, `lsps` and `env`: it gets the one-step remedy, not a list of unknown keys.
+  for (const version of [1, 2, 3, 4, 5]) {
+    assert.throws(
+      () => parseConfig(declare(version)),
       (error: Error & { code?: string; details?: string[] }) => error.code === 'config-invalid' && /run \/ambicode:init again/.test(`${error.message} ${(error.details ?? []).join(' ')}`),
     );
   }
-  assert.throws(() => parseConfig(withProjects(ONE).replace('schemaVersion: 5', 'schemaVersion: 6')), (error: Error & { code?: string }) => error.code === 'config-schema-too-new');
+  assert.throws(() => parseConfig(declare(7)), (error: Error & { code?: string }) => error.code === 'config-schema-too-new');
 });
 
 test('U01 an invalid field reports its path and expected shape without echoing the value', () => {
   try {
-    parseConfig(withProjects(`  - { id: "Web App", root: ".", paths: [], ${ECO} }`));
+    parseConfig(withProjects(`  - { id: "Web App", root: ".", paths: [] }`));
     assert.fail('expected a rejection');
   } catch (error) {
     const details = (error as { details: string[] }).details;
@@ -64,16 +84,16 @@ test('U01 an invalid field reports its path and expected shape without echoing t
 
 test('U02 duplicate project ids are rejected', () => {
   assert.throws(
-    () => parseConfig(withProjects([`  - { id: a, root: "apps/web", paths: [], ${ECO} }`, `  - { id: a, root: "apps/web2", paths: [], ${ECO} }`].join('\n'))),
+    () => parseConfig(withProjects([`  - { id: a, root: "apps/web", paths: [] }`, `  - { id: a, root: "apps/web2", paths: [] }`].join('\n'))),
     (error: Error & { details?: string[] }) => error.details?.some((d) => d.includes('duplicate')) === true,
   );
 });
 
 test('v4: projectForPath picks the deepest root, then the project whose paths hold the file', () => {
   const config = parseConfig(withProjects([
-    `  - { id: root, root: ".", paths: [tools/], ${ECO} }`,
-    `  - { id: web, root: "apps/web", paths: [src/, lib/], ${ECO} }`,
-    `  - { id: feature, root: "apps/web/feature", paths: [], ${ECO} }`,
+    `  - { id: root, root: ".", paths: [tools/] }`,
+    `  - { id: web, root: "apps/web", paths: [src/, lib/] }`,
+    `  - { id: feature, root: "apps/web/feature", paths: [] }`,
   ].join('\n')));
   assert.equal(projectForPath(config, 'apps/web/feature/a.ts')?.id, 'feature');
   assert.equal(projectForPath(config, 'apps/web/src/a.ts')?.id, 'web');
@@ -98,7 +118,7 @@ test('path normalization keeps repository-relative form', () => {
 });
 
 test('a stale config fails with one config-invalid error, and loading never writes the file', async (t) => {
-  const stale = withProjects(ONE).replace('schemaVersion: 5', 'schemaVersion: 3');
+  const stale = withProjects(ONE).replace('schemaVersion: 6', 'schemaVersion: 3');
   const directory = await sandbox(t);
   await mkdir(path.join(directory, '.ambicode'), { recursive: true });
   const file = path.join(directory, '.ambicode', 'config.yaml');
@@ -154,7 +174,7 @@ test('context holds maxTotalTokens alone: it is required and positive, and the n
 });
 
 test('a check key marked tests: true needs a file form; absent means false', () => {
-  const checks = (spec: string): string => `  - { id: app, root: ".", paths: [src/], ${ECO}, checks: { unit: ${spec} } }`;
+  const checks = (spec: string): string => `  - { id: app, root: ".", paths: [src/], checks: { unit: ${spec} } }`;
   const unit = (spec: string) => parseConfig(withProjects(checks(spec))).projects[0]!.checks['unit'];
   assert.deepEqual(unit('{ all: "jest", file: "jest {file}", tests: true }'), { all: 'jest', file: 'jest {file}', tests: true });
   assert.deepEqual(unit('{ all: "jest", file: "jest {file}" }'), { all: 'jest', file: 'jest {file}', tests: false });

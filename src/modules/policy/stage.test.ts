@@ -143,7 +143,7 @@ async function styleRepo(count: number, filler = ''): Promise<{ temp: TempRepo; 
   await temp.write('src/a.ts', 'export const a = 1;\n');
   const rules = Array.from({ length: count }, (_, index) => [`  - id: style-${index}`, '    category: code-style', `    instruction: ${JSON.stringify(`Style rule ${index}.${filler}`)}`, '    check: { kind: reviewer, explanation: "Judged from the diff." }']).flat();
   await temp.write('.ambicode/policies/team.yaml', ['schemaVersion: 1', 'id: team', 'authority: team', 'appliesTo: ["**/*"]', 'activities: [review, task, plan, investigate]', 'source: { location: "fixture" }', 'rules:', ...rules, '  - id: no-secrets', '    category: security', '    instruction: Never log a token.', '    check: { kind: reviewer, explanation: "Judged from the diff." }', ''].join('\n'));
-  await temp.write('.ambicode/config.yaml', [CONFIG_HEAD, '  - id: web', '    root: .', '    paths: []', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', '    policyFiles: [".ambicode/policies/team.yaml"]', '    commands: {}', '    checks: {}', ''].join('\n'));
+  await temp.write('.ambicode/config.yaml', [CONFIG_HEAD, '  - id: web', '    root: .', '    paths: []', '    packs: []', '    policyFiles: [".ambicode/policies/team.yaml"]', '    commands: {}', '    checks: {}', ''].join('\n'));
   await temp.commitAll('rules');
   const runtime = await createRuntime({ cwd: temp.root });
   return { temp, runtime, project: projectForRequest((await openWorkspace(runtime)).config, null, []) };

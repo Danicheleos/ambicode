@@ -1,23 +1,14 @@
-schemaVersion: 5
-id: jvm-gradle-seedvault
+schemaVersion: 6
 context:
   maxTotalTokens: 60000
-  maxFileTokens: 2500
-  maxIndexTokens: 5000
 skills:
   init:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
     scout:
       model: sonnet
       effort: medium
-      timeoutMinutes: 15
   review:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
-    maxFindings: null
     maxChangedFiles: null
     maxChangedLines: null
     maxContextBytes: null
@@ -25,25 +16,12 @@ skills:
   task:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
     checkTimeoutSeconds: 120
   plan:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
-  investigate:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
-  rules:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
 requirements:
-  runtimes: {}
   mcps: []
-  lsps: []
-  env: []
 projects:
   - id: seedvault
     root: .
@@ -55,11 +33,6 @@ projects:
       - adapters/messaging/src/main/
       - adapters/cli/src/main/
       - bootstrap/src/main/
-    ecosystem:
-      languages:
-        - kotlin
-      frameworks: []
-      packageManager: gradle
     include:
       - "**/src/main/**"
     exclude:

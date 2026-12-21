@@ -169,7 +169,8 @@ async function checkHooksManifest(candidateDir) {
     for (const matcher of manifest.hooks[event]) {
       for (const entry of matcher.hooks ?? []) {
         // The guard is a second entry on purpose: it runs before every matching Bash call, and the CLI bundle starts 2.6x slower.
-        const args = event === 'PreToolUse' ? ['${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs'] : ['${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs', 'hook'];
+        // The one PreToolUse entry that is not the guard sets the subagent model and effort: Agent|Task goes to the CLI.
+        const args = event === 'PreToolUse' && matcher.matcher !== 'Agent|Task' ? ['${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs'] : ['${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs', 'hook'];
         if (entry.type !== 'command' || entry.command !== 'node' || JSON.stringify(entry.args) !== JSON.stringify(args)) {
           throw new Error(
             `hooks/hooks.json's "${event}" entry does not route through the single bundled entry point ` +

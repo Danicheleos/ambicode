@@ -62,7 +62,7 @@ In the target repository, start or restart Claude Code and run:
    conventions the project documents and lint configs state (each with a quote
    and its location), and open questions. It opens no source file by default.
 3. Meanwhile the skill reads the manifests to fill in each project's
-   ecosystem, commands and checks.
+   commands and checks.
 4. It writes `.ambicode/config.yaml` once, naming each project's built-in packs
    (chosen from `ambicode config packs --list`). `ambicode config packs` then copies
    the named built-ins to

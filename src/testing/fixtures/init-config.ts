@@ -9,7 +9,6 @@ export const FIXTURE_CONFIG = [
   '  - id: app',
   '    root: .',
   '    paths: [src/]',
-  '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }',
   '    include: ["**/*.ts"]',
   '    exclude: ["**/*.{spec,test,cy,stories}.*", "**/*.d.ts"]',
   '    packs: [builtin/common-design, builtin/common-code, builtin/common-errors, builtin/common-security, builtin/common-verification, builtin/common-checks]',

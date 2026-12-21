@@ -102,7 +102,7 @@ describe('check --name (07-C)', () => {
   });
 
   it('B4 --project X with a file of another project refuses, runs nothing and records nothing under X', async () => {
-    const two = `${CHECK_CONFIG}  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null }, checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
+    const two = `${CHECK_CONFIG}  - { id: web, root: "web", paths: [web/], checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
     const { fx, start, check, runner } = await checkFixture({ config: two });
     try {
       await start();
@@ -118,7 +118,7 @@ describe('check --name (07-C)', () => {
   });
 
   it('R4 --project web with a file in no project refuses with bad-argument and runs nothing', async () => {
-    const rooted = `${CHECK_CONFIG.replace('root: "."', 'root: "app"')}  - { id: web, root: "web", paths: [web/], ecosystem: { languages: [typescript], frameworks: [], packageManager: null }, checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
+    const rooted = `${CHECK_CONFIG.replace('root: "."', 'root: "app"')}  - { id: web, root: "web", paths: [web/], checks: { unit: { all: "jest", file: "jest {file}" } } }\n`;
     const { fx, start, check, runner } = await checkFixture({ config: rooted });
     try {
       await start();

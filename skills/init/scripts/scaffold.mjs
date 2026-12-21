@@ -52,7 +52,4 @@ if (task !== undefined) {
   const run = spawnSync(process.execPath, [cliPath, 'init', 'record', '--task', task, '--what', 'scaffold', '--outcome', outcome], { cwd: root, encoding: 'utf8' });
   recorded = run.status === 0 ? true : (run.stderr || run.error?.message || `exit ${run.status}`).trim();
 }
-// The scout's model and effort come from the validated config, so the skill passes exact values; absent when the config is invalid or the CLI is missing.
-let scout;
-try { scout = JSON.parse(spawnSync(process.execPath, [cliPath, 'config', 'validate', '--json'], { cwd: root, encoding: 'utf8' }).stdout).scout; } catch { /* reported by its absence */ }
-console.log(JSON.stringify({ created, existing, gitignore, configExisted, ...(scout ? { scout } : {}), ...(recorded === null ? {} : { recorded }) }));
+console.log(JSON.stringify({ created, existing, gitignore, configExisted, ...(recorded === null ? {} : { recorded }) }));

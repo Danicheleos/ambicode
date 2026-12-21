@@ -1,23 +1,14 @@
-schemaVersion: 5
-id: ts-service-lendbox
+schemaVersion: 6
 context:
   maxTotalTokens: 60000
-  maxFileTokens: 2500
-  maxIndexTokens: 5000
 skills:
   init:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
     scout:
       model: sonnet
       effort: medium
-      timeoutMinutes: 15
   review:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
-    maxFindings: null
     maxChangedFiles: null
     maxChangedLines: null
     maxContextBytes: null
@@ -25,35 +16,17 @@ skills:
   task:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
     checkTimeoutSeconds: 120
   plan:
     model: sonnet
     effort: medium
-    timeoutMinutes: 15
-  investigate:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
-  rules:
-    model: sonnet
-    effort: medium
-    timeoutMinutes: 15
 requirements:
-  runtimes: {}
   mcps: []
-  lsps: []
-  env: []
 projects:
   - id: lendbox
     root: .
     paths:
       - src/
-    ecosystem:
-      languages:
-        - typescript
-      frameworks: []
-      packageManager: npm
     include:
       - src/**
     exclude:

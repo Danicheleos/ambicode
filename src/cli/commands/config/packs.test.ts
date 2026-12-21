@@ -165,7 +165,7 @@ describe('config packs', () => {
       await repo.write('.env', '');
       await repo.write('packages/web/debug.log', '');
       const runtime = await createRuntime({ cwd: repo.root });
-      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', ''].join('\n');
+      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    packs: []', ''].join('\n');
       const config = await initConfig(runtime, `${FIXTURE_CONFIG}${web}`);
       const out = await configPacksCommand.run(runtime, parseArgs('config packs', [], configPacksCommand.options));
       const projects = parseConfig(await runtime.fs.readText(config)).projects;
@@ -182,7 +182,7 @@ describe('config packs', () => {
       await repo.write('src/a.ts', 'x\n');
       await repo.commitAll('base');
       const runtime = await createRuntime({ cwd: repo.root });
-      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', ''].join('\n');
+      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    packs: []', ''].join('\n');
       const config = await initConfig(runtime, `${FIXTURE_CONFIG}${web}`);
       const out = await configPacksCommand.run(runtime, parseArgs('config packs', [], configPacksCommand.options));
       assert.deepEqual(parseConfig(await runtime.fs.readText(config)).projects.find((project) => project.id === 'web')?.ignored, []);
@@ -221,7 +221,7 @@ describe('config packs', () => {
       await repo.commitAll('base');
       for (const file of ['node_modules/x/i.js', 'packages/web/dist/o.js', 'packages/web-admin/dist/o.js']) await repo.write(file, '');
       const runtime = await createRuntime({ cwd: repo.root });
-      const project = (id: string, root: string) => [`  - id: ${id}`, `    root: ${root}`, '    paths: [src/]', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', ''].join('\n');
+      const project = (id: string, root: string) => [`  - id: ${id}`, `    root: ${root}`, '    paths: [src/]', '    packs: []', ''].join('\n');
       assert.match(FIXTURE_CONFIG, /root: \.\n/);
       const config = await initConfig(runtime, `${FIXTURE_CONFIG.replace(/root: \.\n/, 'root: ./\n')}${project('web', 'packages/web')}${project('admin', 'packages/web-admin')}`);
       await configPacksCommand.run(runtime, parseArgs('config packs', [], configPacksCommand.options));
@@ -238,7 +238,7 @@ describe('config packs', () => {
       await repo.write('src/a.ts', 'x\n');
       await repo.commitAll('base');
       await repo.write('node_modules/x/i.js', '');
-      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', '    ignored: [kept-web/]', ''].join('\n');
+      const web = ['  - id: web', '    root: packages/web', '    paths: [src/]', '    packs: []', '    ignored: [kept-web/]', ''].join('\n');
       const seeded = `${FIXTURE_CONFIG.replace(/root: \.\n/, 'root: .\n    ignored: [kept-app/]\n')}${web}`;
       const ignored = async (runtime: Awaited<ReturnType<typeof createRuntime>>, config: string) => parseConfig(await runtime.fs.readText(config)).projects.map((entry) => [entry.id, entry.ignored]);
       let runtime = await createRuntime({ cwd: repo.root });

@@ -17,6 +17,8 @@ import { loadConfig } from '#modules/config/load';
 import { dropIgnoredGlobResults, type GlobResponse } from '#modules/search/glob-ignored';
 import { readSessionContract } from '#modules/policy/packs/shared-contract';
 import { cleanupSessionState, clearBackgroundAgent, deliverOnce, hookStateBaseDir, markBackgroundAgent, resetDelivered } from '#platform/claude/hook-state';
+import { isAmbicodeError } from '#util/errors';
+import type { AmbicodeConfig } from '#types/modules/config';
 import type { Runtime, SessionRepository } from '#types/composition';
 import type { RouteArgs } from '#types/harness';
 
@@ -98,6 +100,8 @@ export async function runHook(runtime: Runtime, rawStdin: string, injected?: Hoo
         await cleanupSessionState(runtime.fs, hookStateBaseDir(runtime.fs, input.session_id));
         return EMPTY_HOOK_OUTPUT;
       }
+      case 'PreToolUse':
+        return await handlePreToolUse(runtime, input);
       case 'PostToolUse':
         return await handlePostToolUse(runtime, input, deps);
       default:
@@ -172,6 +176,32 @@ async function captureForRoute(runtime: Runtime, input: HookInput, deps: HookDep
     const head = read.state === 'ok' ? read.entries.find((entry) => entry.id === view.routeId) : undefined;
     await captureRequirement(input, { runtime: routeRuntime, dir, ledger, view, asked: askedKeys((head?.['args'] ?? { requirements: [], text: '' }) as Pick<RouteArgs, 'requirements' | 'text'>, read.state === 'ok' ? read.entries.filter((entry) => entry['route'] === view.routeId) : []) });
   });
+}
+
+/** The config entry whose `model` and `effort` each `ambicode:*` subagent launches with. */
+const AGENT_RUN: Record<string, (skills: AmbicodeConfig['skills']) => { model: string; effort: string }> = {
+  implementer: (skills) => skills.task,
+  'test-writer': (skills) => skills.task,
+  reviewer: (skills) => skills.review,
+  'plan-critic': (skills) => skills.plan,
+  scout: (skills) => skills.init.scout,
+};
+
+/** Proven on Claude Code 2.1.353: `updatedInput` with no `permissionDecision` changes the subagent's model and effort and leaves the user's permission prompts as they are. */
+async function handlePreToolUse(runtime: Runtime, input: HookInput): Promise<unknown> {
+  if (input.tool_name !== 'Agent' && input.tool_name !== 'Task') return EMPTY_HOOK_OUTPUT;
+  const subagent = input.tool_input?.['subagent_type'];
+  const agent = typeof subagent === 'string' && subagent.startsWith('ambicode:') ? subagent.slice('ambicode:'.length) : undefined;
+  if (agent === undefined || !Object.hasOwn(AGENT_RUN, agent)) return EMPTY_HOOK_OUTPUT;
+  const found = await repositoryOf(runtime, input);
+  if (typeof found === 'string') return EMPTY_HOOK_OUTPUT;
+  const loaded = await loadConfig(runtime.fs, found.repositoryRoot).catch((error: unknown) => {
+    if (isAmbicodeError(error) && error.code === 'config-missing') return null;
+    throw error;
+  });
+  if (loaded === null) return EMPTY_HOOK_OUTPUT;
+  const { model, effort } = AGENT_RUN[agent]!(loaded.config.skills);
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, model, effort } } };
 }
 
 async function handlePostToolUse(runtime: Runtime, input: HookInput, deps: HookDeps): Promise<unknown> {

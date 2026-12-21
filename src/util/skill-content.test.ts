@@ -533,7 +533,7 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
   it('the scout agent is internal to init and may not write files', async () => {
     const fm = frontmatter(await readFile(path.join(repositoryRoot, 'agents', 'scout.md'), 'utf8'), 'agents/scout.md');
     assert.equal(fm['name'], 'scout');
-    assert.equal(fm['model'], undefined, 'the model comes from config skills.init.scout.model, passed by the init skill');
+    assert.equal(fm['model'], undefined, 'the model comes from config skills.init.scout.model, set by the PreToolUse hook');
     assert.equal(fm['autoCompactWindow'], 100000);
     assert.doesNotMatch(requiredString(fm, 'tools', 'agents/scout.md'), /Write|Edit/);
     const body = (await readFile(path.join(repositoryRoot, 'agents', 'scout.md'), 'utf8')).replace(/\s+/g, ' ');

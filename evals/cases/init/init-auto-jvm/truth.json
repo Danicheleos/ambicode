@@ -13,9 +13,6 @@
         "adapters/cli/src/main/",
         "bootstrap/src/main/"
       ],
-      "languages": [
-        "kotlin"
-      ],
       "packs": [
         "builtin/common-design",
         "builtin/common-code",

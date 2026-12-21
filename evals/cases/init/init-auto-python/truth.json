@@ -7,9 +7,6 @@
       "paths": [
         "src/"
       ],
-      "languages": [
-        "python"
-      ],
       "packs": [
         "builtin/common-design",
         "builtin/common-code",

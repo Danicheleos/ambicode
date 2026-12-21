@@ -4,7 +4,7 @@ import { CONFIG } from '#testing/fixtures/route-fixture';
 import { parseConfig } from '#modules/config/load';
 
 // Limits left null in config: nothing refuses or voids.
-const NO_LIMITS = parseConfig(CONFIG.replace('maxFindings: 7, maxChangedFiles: 50, maxChangedLines: 2000, maxContextBytes: 524288', 'maxFindings: null, maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null')).skills.review;
+const NO_LIMITS = parseConfig(CONFIG.replace('maxChangedFiles: 50, maxChangedLines: 2000, maxContextBytes: 524288', 'maxChangedFiles: null, maxChangedLines: null, maxContextBytes: null')).skills.review;
 import { TempRepo } from '#testing/fixtures/temp-repo';
 import { pathExclusionReason } from '#util/path-classes';
 import { enforceReviewInputLimits, measureInput, partitionChange } from './change.ts';

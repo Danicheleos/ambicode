@@ -39,7 +39,7 @@ prompt.
 The task route's `tests` step (run only when the task follows a plan and a
 runnable check key is marked `tests: true`; otherwise the implementer writes the tests)
 launches the plugin subagent `agents/test-writer.md` (tools `Read, Grep, Glob,
-Edit, Write, Bash`, model `sonnet`) before `change`. It gets the request, the
+Edit, Write, Bash`; model and effort from `skills.task`) before `change`. It gets the request, the
 plan's brief, map and rules, writes the failing tests the plan names and records them with `check --phase
 red`: a red run is proven by a non-zero exit, so a test that passes before the
 change is a gap, and so is a command the shell could not start (exit 127, 126
@@ -53,7 +53,7 @@ realpath). A write through Bash is not covered.
 ## Plan critic
 
 The plan route's `critic` step runs the plugin subagent `agents/plan-critic.md`
-(tools `Read, Grep, Glob, Write`, model `sonnet`, effort `medium`) on a fresh context after `plan-check`
+(tools `Read, Grep, Glob, Write`; model and effort from `skills.plan`) on a fresh context after `plan-check`
 and before the `plan-accept` gate, once per plan route (the first draft; a restarted plan route runs it again). `plan-check` lists the plan's statements that something is the only one, does not exist,
 is unused, has no other caller, has no gap, is not filtered, excluded or hidden, or is deleted, removed or dropped (also deleting, removing, dropping, "is deleted from `X`", "`X` is dropped") by name (a backticked or dotted name with a path, a capital or an underscore in it; `x`, `config.yaml` and `console.log` are not), with the search that backs each (or `none`); the list is the `## script:plan-check` section of the
 critic's work file, which also names the checkout root (`root:`). `plan-check` itself runs one `git grep` from the root per claim
@@ -156,20 +156,22 @@ current transcript.
 ## Hooks
 
 The plugin ships one hook manifest, `hooks/hooks.json`, registering eight
-events with sixteen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
-`AskUserQuestion`, `Agent|Task` and `Glob`), `PreToolUse` (all routed to
+events with seventeen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
+`AskUserQuestion`, `Agent|Task` and `Glob`), `PreToolUse` (`Agent|Task` to
+`ambicode hook`, which sets the `model` and `effort` of an `ambicode:*` subagent
+launch from `.ambicode/config.yaml` through `updatedInput` and never answers a
+permission decision; the rest routed to
 `${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs`: `Bash` with the `if` rows `git *`,
 `glab mr*`, `*.ambicode/*` and `*ambicode.mjs*`, then `Write|Edit|MultiEdit|NotebookEdit`),
 `SessionStart` (matcher `startup|resume|clear|fork`), `UserPromptSubmit`,
-`SubagentStop`, `Stop`, `PostCompact` and `SessionEnd`. Every entry except `PreToolUse` runs in
+`SubagentStop`, `Stop`, `PostCompact` and `SessionEnd`. Every entry except the guard's runs in
 exec form through command `node` with arguments
 `${CLAUDE_PLUGIN_ROOT}/scripts/ambicode.mjs`, `hook`. This avoids shell parsing
 and works when the plugin path contains spaces or the host has no POSIX shell.
 The `Skill` and `Edit|Write` `PostToolUse` entries are no longer registered, and the
-edit-reminder code is removed. The count that
-`claude plugin details ambicode@ambicode-team` reports for these events was
-measured as `Hooks (5)` before `PreToolUse` and `Stop` were registered and has
-not been re-measured against this manifest.
+edit-reminder code is removed. The count `claude plugin details
+ambicode@ambicode-team` reports for these events is not recorded here; the
+release checklist records it per release.
 
 `ambicode hook` reads a hook invocation's JSON payload from stdin (fields
 confirmed against 2.1.272: `session_id`, `agent_id` (present only for a

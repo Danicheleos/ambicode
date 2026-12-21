@@ -10,7 +10,7 @@ import path from 'node:path';
 import { readLedger } from '#platform/ledger/ledger';
 import { configValidateCommand } from './validate.ts';
 
-const project = (lines: string[], id = 'app') => [`  - id: ${id}`, ...lines, '    ecosystem: { languages: [typescript], frameworks: [], packageManager: null }', '    packs: []', '    commands: {}'];
+const project = (lines: string[], id = 'app') => [`  - id: ${id}`, ...lines, '    packs: []', '    commands: {}'];
 
 async function validate(files: Record<string, string>, projectLines: string[], second?: string[]) {
   const repo = await TempRepo.create();

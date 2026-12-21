@@ -101,7 +101,7 @@ describe('a propose format key and a fix round (B1)', () => {
 });
 
 describe('a propose format key in two projects (B13)', () => {
-  const WEB = '  - { id: web, root: "web", paths: [web/], policyFiles: [.ambicode/policies/cmds.yaml], ecosystem: { languages: [typescript], frameworks: [], packageManager: null }, checks: { unit: { all: "jest", file: "jest {file}" }, format: { all: null, file: "fmt {file}" } } }\n';
+  const WEB = '  - { id: web, root: "web", paths: [web/], policyFiles: [.ambicode/policies/cmds.yaml], checks: { unit: { all: "jest", file: "jest {file}" }, format: { all: null, file: "fmt {file}" } } }\n';
   const options = { config: `${CHECK_CONFIG}${WEB}`, pack: COMMAND_PACK.replace('{ command: format, action: run', '{ command: format, action: propose') };
 
   it('each key is asked on its own print with its own files, and the second answer formats only the second project', async () => {
