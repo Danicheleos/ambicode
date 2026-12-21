@@ -33,6 +33,19 @@ export const shellArgv = (command: string): string[] => (process.platform === 'w
 /** Single quotes on POSIX, double on `cmd`: a file name with a space or `$` stays one argument. */
 export const shellQuote = (value: string): string => (process.platform === 'win32' ? `"${value.replaceAll('"', '""')}"` : `'${value.replaceAll("'", "'\\''")}'`);
 
+/** The two lines that frame a run's output; stdout empty on a failure leaves the stderr marker as the file's last line. */
+const STDOUT_MARK = '--- stdout ---';
+const STDERR_MARK = '--- stderr ---';
+
+/** The one line of a failed check's output the review shows, recorded with the check: the last of the final 4096 bytes that contains "error" (any case), else the last non-empty one, never a framing line or the fragment a window cut, cut to 160 characters; undefined when there is none. */
+export const lastLineOf = (output: string): string | undefined => {
+  const bytes = Buffer.from(output);
+  const cut = bytes.length > 4096 && bytes[bytes.length - 4097] !== 0x0a;
+  const lines = bytes.subarray(-4096).toString('utf8').split('\n').slice(cut ? 1 : 0).map((line) => line.trim()).filter((line) => line !== '' && line !== STDOUT_MARK && line !== STDERR_MARK);
+  const last = lines.findLast((line) => /error/i.test(line)) ?? lines.at(-1);
+  return last === undefined ? undefined : [...last].slice(0, 160).join('');
+};
+
 /** The one spawn of a check; its only caller, `runCheckOnly`, has had `authorizeKey` decide first. */
 export async function runOne(options: RunOneOptions): Promise<CheckRun> {
   const started = options.clock.elapsed();
@@ -47,7 +60,7 @@ export async function runOne(options: RunOneOptions): Promise<CheckRun> {
   return {
     status: outcome.kind === 'timed-out' ? 'timed-out' : outcome.exitCode === 0 ? 'passed' : 'failed',
     exitCode: outcome.exitCode,
-    output: `--- stdout ---\n${outcome.stdout}\n--- stderr ---\n${outcome.stderr}\n`,
+    output: `${STDOUT_MARK}\n${outcome.stdout}\n${STDERR_MARK}\n${outcome.stderr}\n`,
     ms,
     detail: null,
   };

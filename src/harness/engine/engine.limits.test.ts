@@ -297,3 +297,66 @@ describe('A3 exits on a dirty completion', () => {
   });
 
 });
+
+describe('E5 the Stop count line', () => {
+  it('the ledger entry count of the done line is the ledger length after the Stop saved its note', async () => {
+    const fx = await routeFixture({ routes: { r: `${HEAD('r')}  - id: finish\n    actor: model\n    instruction: "Finish."\n` } });
+    const lines: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    try {
+      await fx.rawEngine.start({ skill: 'r', text: 'x', requirements: [], task: 't1', cwd: fx.repo.root, session: A, channel: 'hook', scratchpadDir: fx.scratchpad });
+      await fx.engine.stop('t1', 'done');
+      process.stderr.write = ((chunk: string) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
+      await fx.rawEngine.stopHook({ hook_event_name: 'Stop', session_id: A, cwd: fx.repo.root, scratchpad_dir: fx.scratchpad, last_assistant_message: 'the final message' }, { repositoryRoot: fx.repo.root, where: '.' });
+      process.stderr.write = write;
+      const counted = Number(/ambicode stop: done, (\d+) ledger entries/.exec(lines.join(''))?.[1]);
+      assert.ok((await fx.kinds('t1', 'note')).length > 0, 'the Stop saved a note');
+      assert.equal(counted, (await fx.ledger('t1')).length, lines.join(''));
+    } finally {
+      process.stderr.write = write;
+      await fx.dispose();
+    }
+  });
+
+  it('the count of a live closing Stop includes the step and exit entries closeFinal appends', async () => {
+    const fx = await routeFixture({ routes: { r: `${HEAD('r')}  - id: finish\n    actor: model\n    final: true\n    instruction: "# Final answer\\nFinish."\n` } });
+    const lines: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    try {
+      await fx.rawEngine.start({ skill: 'r', text: 'x', requirements: [], task: 't1', cwd: fx.repo.root, session: A, channel: 'hook', scratchpadDir: fx.scratchpad });
+      process.stderr.write = ((chunk: string) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
+      await fx.rawEngine.stopHook({ hook_event_name: 'Stop', session_id: A, cwd: fx.repo.root, scratchpad_dir: fx.scratchpad, last_assistant_message: '# Final answer\nthe final message' }, { repositoryRoot: fx.repo.root, where: '.' });
+      process.stderr.write = write;
+      const counted = Number(/ambicode stop: done, (\d+) ledger entries/.exec(lines.join(''))?.[1]);
+      assert.equal((await fx.kinds('t1', 'exit')).at(-1)!['reason'], 'done', 'closeFinal ended the route');
+      assert.equal(counted, (await fx.ledger('t1')).length, lines.join(''));
+    } finally {
+      process.stderr.write = write;
+      await fx.dispose();
+    }
+  });
+
+  it('a ledger that cannot be read after the Stop prints "ledger unreadable", not a count of 0', async () => {
+    const fx = await routeFixture({ routes: { r: `${HEAD('r')}  - id: finish\n    actor: model\n    instruction: "Finish."\n` } });
+    const lines: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    const [remove, readText] = [fx.runtime.fs.remove.bind(fx.runtime.fs), fx.runtime.fs.readText.bind(fx.runtime.fs)];
+    try {
+      await fx.rawEngine.start({ skill: 'r', text: 'x', requirements: [], task: 't1', cwd: fx.repo.root, session: A, channel: 'hook', scratchpadDir: fx.scratchpad });
+      await fx.engine.stop('t1', 'done');
+      let removed = false;
+      // The step files are removed just before the count is read.
+      fx.runtime.fs.remove = async (target: string) => { removed = true; return remove(target); };
+      fx.runtime.fs.readText = async (file: string) => { if (removed && file.endsWith('ledger.jsonl')) throw new Error('EIO'); return readText(file); };
+      process.stderr.write = ((chunk: string) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
+      await fx.rawEngine.stopHook({ hook_event_name: 'Stop', session_id: A, cwd: fx.repo.root, scratchpad_dir: fx.scratchpad, last_assistant_message: 'the final message' }, { repositoryRoot: fx.repo.root, where: '.' });
+      process.stderr.write = write;
+      assert.match(lines.join(''), /ambicode stop: done, ledger unreadable, output none/);
+    } finally {
+      process.stderr.write = write;
+      fx.runtime.fs.remove = remove;
+      fx.runtime.fs.readText = readText;
+      await fx.dispose();
+    }
+  });
+});

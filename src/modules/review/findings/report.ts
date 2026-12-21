@@ -68,7 +68,8 @@ export const findingPlace = (finding: Finding): string => `${findingPath(finding
 
 export function checkLine(check: RecordedCheck): string {
   const files = check.files.length === 0 ? '' : `  on: ${check.files.join(' ')}`;
-  return didNotStart(check.exit) ? `${check.key}: did not start (exit ${check.exit})${files}` : `${check.key}: exit ${check.exit}${files}${check.exit === 0 ? '' : '  FAILED'}`;
+  const cause = check.lastLine === undefined ? '' : `  last line: ${check.lastLine}`;
+  return didNotStart(check.exit) ? `${check.key}: did not start (exit ${check.exit})${files}` : `${check.key}: exit ${check.exit}${files}${check.exit === 0 ? '' : `  FAILED${cause}`}`;
 }
 
 /** What a reader must act on: the omissions the producers marked `attention` and the items of the reviewer's answer the validator dropped (a malformed finding, files row or requirement row, a bad location). */

@@ -17,4 +17,4 @@ steps:
   - { id: review-agent, actor: model, when: estimate.run, instruction: file:routes/review/agent.md, work: file:routes/review/agent-work.md, payload: ["script:brief"] }
   - { id: review-record, actor: code, when: estimate.run, run: review.record, produces: ["review{recorded}"] }   # reads the reviewer's answer file; its report is readback's payload
   - { id: page, actor: code, when: estimate.run, run: review.page }   # the local page: a link for a merge request with a recorded result (findings or not), none for a local or branch review, a note when it cannot start
-  - { id: readback, actor: model, when: estimate.run, instruction: file:routes/review/readback.md, payload: [review.record, review.page], final: true }
+  - { id: readback, actor: model, when: estimate.run, instruction: file:routes/review/readback.md, payload: ["file:review.record", review.page], final: true }

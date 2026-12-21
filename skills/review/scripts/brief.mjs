@@ -1,6 +1,6 @@
 // brief.md for the reviewer: the diff with the line numbers a finding may name, then policy rules, requirements and checks.
 // A finding that names any other line is dropped, so the ranges come from the hunks, not from the model.
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
@@ -167,24 +167,8 @@ const PART_BUDGET_BYTES = 32 * 1024;
 const PART_RESERVE_BYTES = 400;
 // Exits where the shell never started the command (not a failure of the code); src/modules/checks/run/check-command.ts owns this list, a skill script cannot import it.
 const SHELL_COULD_NOT_START = [127, 126, 9009];
-// A failed check's last non-empty output line (tool output, shown as such); a command that did not start says nothing about the code.
-const lastLine = (check) => {
-  if (SHELL_COULD_NOT_START.includes(check.exit) || typeof check.output !== 'string') return '';
-  const last = tail(path.join(input.repositoryRoot, check.output)).split('\n').map((line) => line.trim()).findLast((line) => line !== '');
-  return last === undefined ? '' : `; last line: ${[...last].slice(0, 160).join('')}`;
-};
-// The last 4096 bytes of a file ('' when unreadable): a check log can be megabytes and only its last line is shown.
-const TAIL_BYTES = 4096;
-const tail = (file) => {
-  let fd;
-  try {
-    fd = openSync(file, 'r');
-    const size = fstatSync(fd).size;
-    const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
-    readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    return buffer.toString('utf8');
-  } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
-};
+// The cause of a failed check (tool output, shown as such), chosen when the run was recorded (src/modules/checks/run/run.ts `lastLineOf`); an entry written before that, or a command that did not start, has none.
+const lastLine = (check) => (typeof check.lastLine === 'string' && check.lastLine !== '' ? `; last line: ${check.lastLine}` : '');
 const bytesOf = (parts) => Buffer.byteLength(parts.join('\n')) + 1;
 const RELATED_INTRO = 'Related code the patch does not show, next to no changed file and named like none, by path only: Read the ones you need.';
 // A merge request leaves its test files out of the diff; without this list the reviewer saw no spec and reported "no test covers it" for changes that added several.

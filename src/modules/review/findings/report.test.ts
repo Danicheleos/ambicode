@@ -31,6 +31,13 @@ describe('the verification section lists recorded checks', () => {
     assert.match(line('app/lint'), /FAILED/);
   });
 
+  it('a failed check prints its last line after FAILED; a check without one prints none', () => {
+    const text = render([{ key: 'app/unit', phase: 'green', exit: 1, files: [], lastLine: "Error: Cannot find module 'vitest'" }, { key: 'app/lint', phase: 'green', exit: 2, files: [] }]);
+    const line = (key: string) => text.split('\n').find((row) => row.includes(key))!;
+    assert.match(line('app/unit'), /exit 1  FAILED  last line: Error: Cannot find module 'vitest'$/);
+    assert.doesNotMatch(line('app/lint'), /last line/);
+  });
+
   it('says no check was recorded when there is none', () => {
     assert.match(render([]), /no check recorded/i);
   });

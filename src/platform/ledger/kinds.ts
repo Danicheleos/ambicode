@@ -68,7 +68,7 @@ const schemas = [
   entry('baseline', { head: text.nullable(), dirty: z.array(z.object({ path: text, hash: text.nullable() })), runnable: count.optional(), tests: count.optional(), tree: text.optional() }),
   entry('check', {
     key: text, files: z.array(text), exit: z.number().int(), phase: z.enum(['red', 'green']),
-    output: text, bytes: count, ms: z.number(), mutations: z.unknown().optional(),
+    output: text, bytes: count, ms: z.number(), mutations: z.unknown().optional(), lastLine: text.optional(),
   }),
   entry('format', {
     key: text, files: z.array(text), exit: z.number().int().nullable(), outcome: z.enum(['formatted', 'unconfigured', 'failed', 'refused']),

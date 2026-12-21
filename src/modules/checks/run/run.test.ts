@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import type { ProjectConfig } from '#types/modules/config';
 import { NodeProcessRunner } from '#platform/ports/node-process-runner';
 import { FakeProcessRunner } from '#testing/fakes/fake-process-runner';
-import { runOne, shellArgv, shellQuote } from './run.ts';
+import { lastLineOf, runOne, shellArgv, shellQuote } from './run.ts';
 import { commandFor } from './check-command.ts';
 
 const project = { id: 'web', root: 'apps/web', paths: [], ecosystem: { languages: [], frameworks: [], packageManager: null }, include: [], exclude: [], ignored: [], packs: [], policyFiles: [], commands: {}, checks: {} } as ProjectConfig;
@@ -33,6 +33,27 @@ describe('runOne', () => {
     const broken = await outcome({ kind: 'spawn-failed', failure: 'EACCES permission denied' });
     assert.deepEqual([broken.status, broken.exitCode], ['error', null]);
     assert.match(broken.detail ?? '', /could not be started/);
+  });
+
+  it('lastLineOf picks the last error line of the final 4096 bytes, else the last non-empty one, and never a framing line', () => {
+    const framed = (stdout: string, stderr = '') => `--- stdout ---\n${stdout}\n--- stderr ---\n${stderr}\n`;
+    // The cause is an error line; the lines after it are runtime and package-manager trailers.
+    assert.equal(lastLineOf(framed("Error: Cannot find module 'x'\n    at load (a.js:1)\n\nNode.js v24.15.0\nnpm notice New version")), "Error: Cannot find module 'x'");
+    assert.equal(lastLineOf(framed('first\n  FAIL at the end  \n\n')), 'FAIL at the end');
+    // A failure on stdout with empty stderr: the last line of the frame is a marker, which says nothing.
+    assert.equal(lastLineOf(framed('Tests:       1 failed, 1 total')), 'Tests:       1 failed, 1 total');
+    assert.equal(lastLineOf(framed('', 'boom')), 'boom');
+    assert.equal(lastLineOf(framed('')), undefined);
+    assert.equal(lastLineOf(''), undefined);
+    // The window is the last 4096 bytes: an error line before it is not chosen, one inside it is.
+    assert.equal(lastLineOf(framed(`error: too early\n${'noise\n'.repeat(1000)}FAIL at the end`)), 'FAIL at the end');
+    assert.equal(lastLineOf(framed(`${'noise\n'.repeat(1000)}error: inside\nFAIL at the end`)), 'error: inside');
+    // The window can begin inside a line: that fragment is not a line of the output ("Aerror: cut here" cut to "error: cut here"); a window that begins on a line start keeps its first line.
+    const window = (first: string, lead: string) => `${lead}${first}\n${'n'.repeat(4096 - first.length - 1 - 'FAIL at the end'.length - 1)}\nFAIL at the end`;
+    assert.equal(lastLineOf(window('error: cut here', 'A')), 'FAIL at the end');
+    assert.equal(lastLineOf(window('error: kept', 'A\n')), 'error: kept');
+    assert.equal(lastLineOf(framed(`${'x'.repeat(300)}`)), 'x'.repeat(160));
+    assert.equal(lastLineOf(`${'\u{1F600}'.repeat(200)}\n`), '\u{1F600}'.repeat(160));
   });
 
   it('keeps the verdict line at the end of a 300 KB output', async () => {

@@ -17,6 +17,13 @@ const REVIEW_CONFIG = checksOf('      unit: { all: null, file: "true {file}" }\n
 /** What the reviewer's Write tool leaves: its answer in the review folder, which the route reads at `route next`. */
 const answer = (folder: string, text: string) => writeFile(path.join(folder, 'answer.json'), text);
 
+/** The readback delivers the record as a pointer to its payload file: the text is read from the file the step names. */
+const recordOf = async (text: string): Promise<string> => {
+  const file = /^## review\.record\nRead (.+) \(\d+ bytes\) with your first reads\.$/m.exec(text)?.[1];
+  assert.ok(file !== undefined, `the readback names the record file: ${text.slice(0, 300)}`);
+  return readFile(file, 'utf8');
+};
+
 describe('review route: route next records the reviewer answer file', { concurrency: 4 }, () => {
   it('the work file names the answer file and carries neither a cd line nor the request', async () => {
     const t = await reviewRouteFixture({ config: REVIEW_CONFIG });
@@ -31,16 +38,18 @@ describe('review route: route next records the reviewer answer file', { concurre
     }
   });
 
-  it('route next records the answer and prints the report with the readback text, under review.record', async () => {
+  it('route next records the answer and points the readback at the report file, under review.record', async () => {
     const t = await reviewRouteFixture({ config: REVIEW_CONFIG });
     try {
       await t.start();
       await answer(t.bundle, ANSWER);
       const next = await t.next();
       assert.equal(next.position, 'readback');
-      assert.match(next.text, /## review\.record\n1\. WHAT WAS REVIEWED[\s\S]*4\. OMISSIONS/);
-      assert.match(next.text, /read only the diff/);
-      assert.ok(next.text.includes(`The full report: ${pathToFileURL(path.join(await realpath(t.bundle), 'report.txt')).href}`), 'the readback is given the report as a file URL though no finding was recorded');
+      const record = await recordOf(next.text);
+      assert.doesNotMatch(next.text, /WHAT WAS REVIEWED|read only the diff/, 'the record text is not inlined');
+      assert.match(record, /^1\. WHAT WAS REVIEWED[\s\S]*4\. OMISSIONS/);
+      assert.match(record, /read only the diff/);
+      assert.ok(record.includes(`The full report: ${pathToFileURL(path.join(await realpath(t.bundle), 'report.txt')).href}`), 'the readback is given the report as a file URL though no finding was recorded');
       assert.deepEqual((await t.kinds('review')).map((entry) => entry['stage']), ['pending', 'recorded']);
       assert.equal((await t.kinds('review')).at(-1)?.['status'], 'partial');
     } finally {
@@ -66,15 +75,14 @@ describe('review route: route next records the reviewer answer file', { concurre
     }
   });
 
-  it('a large report is printed whole on the CLI, part 4 included', async () => {
+  it('a large report is whole in the record file, part 4 included, and the message stays small', async () => {
     const t = await reviewRouteFixture({ config: REVIEW_CONFIG });
     try {
       await t.start();
       await answer(t.bundle, JSON.stringify({ findings: [], coverageNotes: Array.from({ length: 200 }, (_, at) => `note ${at}: ${'x'.repeat(80)}`) }));
       const next = await t.next();
-      assert.ok(next.bytes > 16_000, `${next.bytes}`);
-      assert.equal(next.file, null);
-      assert.match(next.text, /4\. OMISSIONS[\s\S]*note 199/);
+      assert.ok(next.bytes < 4_000, `${next.bytes}`);
+      assert.match(await recordOf(next.text), /4\. OMISSIONS[\s\S]*note 199/);
     } finally {
       await t.fx.dispose();
     }
@@ -86,7 +94,7 @@ describe('review route: route next records the reviewer answer file', { concurre
       await t.start();
       const next = await t.next();
       assert.equal(next.position, 'readback');
-      assert.match(next.text, /No finding list was produced[\s\S]*the reviewer wrote no answer\.json/);
+      assert.match(await recordOf(next.text), /No finding list was produced[\s\S]*the reviewer wrote no answer\.json/);
       assert.deepEqual([(await t.kinds('review')).at(-1)?.['stage'], (await t.kinds('review')).at(-1)?.['status']], ['recorded', 'error']);
       assert.match(gapsOf(await t.ledger()).join('\n'), /The independent review failed/);
     } finally {
@@ -99,7 +107,7 @@ describe('review route: route next records the reviewer answer file', { concurre
     try {
       await t.start();
       await answer(t.bundle, 'looks fine to me');
-      assert.match((await t.next()).text, /not JSON/);
+      assert.match(await recordOf((await t.next()).text), /not JSON/);
       assert.equal((await t.kinds('review')).at(-1)?.['status'], 'error');
       assert.equal(await readFile(path.join(t.bundle, 'rejected-output.txt'), 'utf8'), 'looks fine to me\n');
     } finally {

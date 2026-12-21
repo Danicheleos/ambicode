@@ -177,6 +177,22 @@ describe('check --name (07-C)', () => {
     }
   });
 
+  it('a failed run records its last output line on the check entry; a pass and a command the shell could not start record none', async () => {
+    const { fx, start, check, runner } = await checkFixture();
+    try {
+      await start();
+      runner.out = { exitCode: 1, stdout: 'Tests:       1 failed, 1 total\n' };
+      await check({ phase: 'green' });
+      runner.out = { exitCode: 0, stdout: 'Tests:       1 passed, 1 total\n' };
+      await check({ phase: 'green' });
+      runner.out = { exitCode: 127, stdout: 'sh: npx: command not found\n' };
+      await check({ phase: 'green' });
+      assert.deepEqual((await kinds(fx, 'check')).map((entry) => [entry['exit'], entry['lastLine']]), [[1, 'Tests:       1 failed, 1 total'], [0, undefined], [127, undefined]]);
+    } finally {
+      await fx.dispose();
+    }
+  });
+
   it('a red run of a key that is not a test key is refused before anything runs: the red phase proves tests', async () => {
     const { fx, start, check, runner } = await checkFixture();
     try {

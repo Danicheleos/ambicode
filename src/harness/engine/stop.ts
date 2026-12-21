@@ -82,7 +82,7 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
   if (active === null && !(await deliverOnce(runtime.fs, hookStateBaseDir(runtime.fs, session, scratchpad), 'stop-seen', `${target.routeId}:${blocks}`))) return null;
 
   const message = input.last_assistant_message ?? null;
-  const verdict = await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), async (ledger): Promise<{ output: StopHookOutput | null; entries: number } | null> => {
+  const verdict = await withLedgerLock(runtime.fs, dir.root, () => runtime.clock.now(), async (ledger): Promise<{ output: StopHookOutput | null } | null> => {
     const read = await ledger.read();
     const entries = read.state === 'ok' ? read.entries : [];
     const head = entries.find((entry) => entry.kind === 'route' && entry.id === target.routeId && entry['session'] === session);
@@ -94,12 +94,12 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
     // A task's report is a note of the route, built by code with every gap line: the message after it is a pointer to that file, not the report.
     const reported = chain.entries.some((entry) => entry.kind === 'note' && entry['note'] === 'report');
     const finalMessage = message !== null && !answered && !reported && (active === null || (heading !== null && firstLine(message) === heading));
-    if (!finalMessage) return { output: null, entries: entries.length };
+    if (!finalMessage) return { output: null };
     // One block per route: a second Stop lets the message through, or a model that cannot fix it would never finish.
     const missing = chain.entries.some((entry) => entry.kind === 'limit' && entry['which'] === 'stop-block') ? [] : unstated(gapsOf(...reportOf(entries, chain, def)), message);
     if (missing.length > 0) {
       await ledger.append({ kind: 'limit', route: target.routeId, which: 'stop-block', count: missing.length });
-      return { output: { decision: 'block', reason: `Your final message leaves ${missing.length} gap(s) unstated. Add each, in these words:${missing.map((gap) => `\n- ${gap}`).join('')}` }, entries: entries.length };
+      return { output: { decision: 'block', reason: `Your final message leaves ${missing.length} gap(s) unstated. Add each, in these words:${missing.map((gap) => `\n- ${gap}`).join('')}` } };
     }
     // A route whose answer is already its note keeps one copy.
     if (!def.steps.some(answersAsNote)) {
@@ -111,11 +111,13 @@ export async function stopHook(ports: StopPorts, input: HookInput, found: Sessio
       // A route that exited before this Stop had its summary written without the note.
       if (active === null) await writeSummary(runtime, routes, dir, ledger);
     }
-    return { output: null, entries: entries.length };
+    return { output: null };
   });
   if (verdict === null) return null;
   // A route that is no longer live has no reader left for its closing text (a Stop discards what finish composes), so its step file goes here.
   if (active === null || (verdict.output === null && (await ports.closeFinal(target.task, target.routeId, scratchpad)))) await runtime.fs.remove(dir.steps);
-  process.stderr.write(`ambicode stop: done, ${verdict.entries} ledger entries, output ${verdict.output === null ? 'none' : 'block'}${message === null ? ', no last_assistant_message' : ''}\n`);
+  // Read after closeFinal's own appends (step, exit), so the done line is the ledger's real length on every path.
+  const count = await readLedger(runtime.fs, dir.root).then((read) => `${read.length} ledger entries`, () => 'ledger unreadable');
+  process.stderr.write(`ambicode stop: done, ${count}, output ${verdict.output === null ? 'none' : 'block'}${message === null ? ', no last_assistant_message' : ''}\n`);
   return verdict.output;
 }

@@ -70,7 +70,9 @@ describe('review route on ts-source-regression (08-I3)', () => {
       await writeFile(path.join(path.dirname(brief), 'answer.json'), '```json\n{"findings":[],"coverageNotes":["read src/index.ts"]}\n```');
       const readback = await t.answerNext();
       assert.match(readback.text, /step readback/);
-      assert.match(readback.text, /## review\.record\n1\. WHAT WAS REVIEWED[\s\S]*read src\/index\.ts/);
+      const recordFile = /^## review\.record\nRead (.+) \(\d+ bytes\) with your first reads\.$/m.exec(readback.text)?.[1];
+      assert.ok(recordFile !== undefined, readback.text.slice(0, 300));
+      assert.match(await readFile(recordFile, 'utf8'), /^1\. WHAT WAS REVIEWED[\s\S]*read src\/index\.ts/);
       const entries = (await t.ledger()).filter((entry) => entry.kind === 'review');
       assert.deepEqual(entries.map((entry) => entry['stage']), ['pending', 'recorded']);
 

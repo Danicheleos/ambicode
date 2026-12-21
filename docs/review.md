@@ -205,8 +205,9 @@ and commit is listed whole.
 
 Check results reach it as one line per check: `passed`, `did not start` (exit 127, 126 or 9009), or `FAILED` with the exit code, the byte size
 and the path of the file holding the check's whole output (`checks/` in the run's directory: `.ambicode/reviews/<slug>/` for `/ambicode:review`, `.ambicode/tasks/<task>/` otherwise), which
-the reviewer reads itself. The brief prints only the last line of a failed check's output as `last line:`
-(not for a command that did not start). Discussions and commits written
+the reviewer reads itself. The brief prints only one line of a failed check's output as `last line:`: the last
+line of its last 4 KB that contains "error", else the last non-empty line, never the `--- stdout ---` / `--- stderr ---` frame lines (not for a command that did not start). The `check` runs record that line on their ledger entry as `lastLine`, so the brief and the report print the
+same text and open no log; an entry recorded before the field existed prints none. Discussions and commits written
 by other people sit under headings that say `untrusted, from other people`.
 
 The route does not trust the answer. The reviewer writes the JSON block to
@@ -246,7 +247,7 @@ Four parts, in this order.
    verdict on the solution as a whole, is printed as its own section between
    parts 1 and 2.
 3. **Checks and verification evidence.** Per recorded check: `<key>: exit N  on: <files>`,
-   with `FAILED` after a nonzero exit, `did not start (exit N)` when the shell could not run the command (`<key>: did not start (exit N)  on: <files>`), or "no check recorded" as a gap.
+   with `FAILED  last line: <text>` after a nonzero exit (the same line the brief prints; left out when the check's ledger entry has no `lastLine`: a pass, a command that did not start, empty output, or an entry recorded before the field), `did not start (exit N)` when the shell could not run the command (`<key>: did not start (exit N)  on: <files>`), or "no check recorded" as a gap.
 4. **Omissions, uncertainty and unavailable coverage.** What was excluded and
    why, what the reviewer said it could not assess, and every finding that was
    dropped for being malformed or naming a file or line that is not in the
@@ -262,8 +263,8 @@ Four parts, in this order.
 
 `review` writes `result.json`, `changed.diff`, `files.txt` and `report.txt` to a numbered review folder (gitignored); the route's
 `brief` script adds `brief.md`, and recording the answer adds
-`findings.json` and rewrites `result.json` and `report.txt` with the findings. The record
-step's output carries the report's `file://` link, and the read-back prompt asks the model to print it.
+`findings.json` and rewrites `result.json` and `report.txt` with the findings. The read-back
+step is given the recorded report as a file to read first (a pointer, not the text); the file carries the report's `file://` link, and the read-back prompt asks the model to print it.
 
 ### Reading the outcome honestly
 

@@ -27,6 +27,8 @@ export const RecordedCheck = z.strictObject({
   phase: z.enum(['red', 'green']),
   exit: z.number().int(),
   files: z.array(z.string()).default([]),
+  /** A failed check's cause, one line of its log; absent when the check entry has no `lastLine`: a pass, a command that did not start, empty output, or an entry recorded before the field. */
+  lastLine: z.string().optional(),
 });
 export type RecordedCheck = z.infer<typeof RecordedCheck>;
 

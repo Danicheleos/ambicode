@@ -11,7 +11,7 @@ import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { toPosix } from '#util/glob';
 import { writeUniqueFile } from '#util/files';
 import { authorizeCommand, checkApprovalKey } from '../selection/authorize.ts';
-import { runOne, shellQuote } from './run.ts';
+import { lastLineOf, runOne, shellQuote } from './run.ts';
 import { GATE, type CheckDeps, type Routed, type CheckOnlyInput, type CheckOnlyOutcome, type CheckEntry } from '#types/modules/checks';
 import type { LedgerEntry, LockedLedger, NoteDeps, TaskDir } from '#types/modules/evidence';
 import type { RouteView } from '#types/harness';
@@ -273,8 +273,10 @@ export async function runCheckOnly(deps: CheckDeps, input: CheckOnlyInput): Prom
     return { outcome: 'not-run', key, status: result.status === 'timed-out' ? 'timeout' : 'spawn-failed', detail: result.detail ?? 'the check did not run' };
   }
 
+  // A command the shell could not start has no cause in its output; a failed one carries its last line, so no reader opens the log for it.
+  const lastLine = result.exitCode === 0 || didNotStart(result.exitCode) ? undefined : lastLineOf(result.output);
   const entry = await appendWithOutput(deps, dir, 'check', key, result.output, {
-    ...route, key, files, exit: result.exitCode, phase: input.phase, ms: result.ms, ...(deps.session === null ? {} : { session: deps.session }),
+    ...route, key, files, exit: result.exitCode, phase: input.phase, ms: result.ms, ...(lastLine === undefined ? {} : { lastLine }), ...(deps.session === null ? {} : { session: deps.session }),
   }) as CheckEntry;
   // An exit the phase does not prove is recorded as a gap, never as proof.
   const cause = proves(input.phase, result.exitCode) ? null : SHELL_COULD_NOT_START.includes(result.exitCode) ? 'not-run' : input.phase === 'red' ? 'zero-exit' : 'nonzero-exit';

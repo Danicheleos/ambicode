@@ -314,34 +314,18 @@ describe('review scripts (C7)', () => {
     }
   });
 
-  it('a failed check line also carries the last non-empty line of its output file, trimmed and cut to 160 characters; nothing for a missing or empty file, a passed or a did-not-start check', async () => {
+  it('a failed check line carries the last line its ledger entry recorded; nothing for an entry without one, a passed or a did-not-start check', async () => {
     const { root, reviewDir, input } = await fixture({ reviewId: 'r1', target: { kind: 'working', snapshotId: 'w-1' }, requirements: [], checks: [] });
     try {
-      const outputs: Record<string, string | null> = {
-        'app-lint': `first\n  error: no-unused-vars at a.ts:3  \n\n   \n`,
-        'app-long': `${'x'.repeat(300)}\n`,
-        'app-empty': '\n\n',
-        'app-pass': 'all green\n',
-        'app-gone': 'sh: nope: not found\n',
-        // A log far past the 4096 bytes read from its end: the first line is never read, the last still is.
-        'app-big': `first line of a big log\n${'noise\n'.repeat(5000)}FAIL at the end\n`,
-        'app-emoji': `${'\u{1F600}'.repeat(200)}\n`,
-      };
-      const dir = path.join(root, '.ambicode', 'tasks', 't', 'checks');
-      await mkdir(dir, { recursive: true });
-      for (const [name, text] of Object.entries(outputs)) await writeFile(path.join(dir, `${name}.log`), text ?? '');
-      const check = (key: string, exit: number) => ({ kind: 'check', route: 'r-now', key: `app/${key}`, phase: 'green', exit, files: [], output: `.ambicode/tasks/t/checks/app-${key}.log`, bytes: 9 });
-      const lines = [check('lint', 2), check('long', 1), check('empty', 1), check('absent', 1), check('big', 1), check('emoji', 1), check('pass', 0), check('gone', 127), { kind: 'review', route: 'r-now', result: path.relative(root, path.join(reviewDir, 'result.json')) }];
+      // The line is chosen when the check is recorded (run.test.ts `lastLineOf`); the brief prints what the entry carries and opens no log.
+      const check = (key: string, exit: number, lastLine?: string) => ({ kind: 'check', route: 'r-now', key: `app/${key}`, phase: 'green', exit, files: [], output: `.ambicode/tasks/t/checks/app-${key}.log`, bytes: 9, ...(lastLine === undefined ? {} : { lastLine }) });
+      const lines = [check('lint', 2, 'error: no-unused-vars at a.ts:3'), check('old', 1), check('pass', 0), check('gone', 127), { kind: 'review', route: 'r-now', result: path.relative(root, path.join(reviewDir, 'result.json')) }];
       await writeFile(path.join(input.taskDir, 'ledger.jsonl'), `${lines.map((entry) => JSON.stringify(entry)).join('\n')}\n`);
       run('brief', input);
       const brief = await readFile(path.join(reviewDir, 'brief.md'), 'utf8');
       assert.match(brief, /^- app\/lint: FAILED; exit 2; 9\D[^;\n]*\.ambicode\/tasks\/t\/checks\/app-lint\.log; last line: error: no-unused-vars at a\.ts:3$/m);
-      assert.match(brief, new RegExp(`^- app/long: FAILED; exit 1; 9\\D[^;\\n]+; last line: x{160}$`, 'm'));
-      assert.match(brief, /^- app\/empty: FAILED; exit 1; 9\D[^;\n]+$/m);
-      assert.match(brief, /^- app\/absent: FAILED; exit 1; 9\D[^;\n]+$/m);
-      assert.match(brief, /^- app\/big: FAILED; exit 1; 9\D[^;\n]+; last line: FAIL at the end$/m);
-      assert.match(brief, new RegExp(`^- app/emoji: FAILED; exit 1; 9\\D[^;\\n]+; last line: ${'\u{1F600}'.repeat(160)}$`, 'mu'));
-      assert.doesNotMatch(brief, /app\/pass[^\n]*last line|app\/gone[^\n]*last line|all green|not found/);
+      assert.match(brief, /^- app\/old: FAILED; exit 1; 9\D[^;\n]+$/m, 'an entry recorded without a last line prints none');
+      assert.doesNotMatch(brief, /app\/pass[^\n]*last line|app\/gone[^\n]*last line/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

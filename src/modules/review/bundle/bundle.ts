@@ -77,7 +77,7 @@ export async function recordedChecks(runtime: Runtime, taskDirectory: string | n
   if (taskDirectory === null) return [];
   return (await readLedger(runtime.fs, taskDirectory)).flatMap((entry) =>
     entry.kind === 'check' && typeof entry['key'] === 'string' && typeof entry['exit'] === 'number' && entry['phase'] === 'green'
-      ? [{ key: entry['key'], phase: entry['phase'], exit: entry['exit'], files: Array.isArray(entry['files']) ? (entry['files'] as string[]) : [] }]
+      ? [{ key: entry['key'], phase: entry['phase'], exit: entry['exit'], files: Array.isArray(entry['files']) ? (entry['files'] as string[]) : [], ...(typeof entry['lastLine'] === 'string' ? { lastLine: entry['lastLine'] } : {}) }]
       : [],
   );
 }

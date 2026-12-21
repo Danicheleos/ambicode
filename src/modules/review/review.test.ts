@@ -11,6 +11,7 @@ import { nodeFileSystem } from '#platform/ports/filesystem';
 import { TempRepo } from '#testing/fixtures/temp-repo';
 import { isAmbicodeError } from '#util/errors';
 import { validateFindings } from './findings/validate.ts';
+import { renderReport } from './findings/report.ts';
 import { policyStage } from '#modules/policy/stage';
 import { openWorkspace } from '#modules/config/workspace';
 import { readLedger } from '#platform/ledger/ledger';
@@ -411,6 +412,24 @@ describe('a review with no reviewer yet', () => {
       const inTask = await pinnedIn(context.runtime, 'ORD-17');
       assert.deepEqual(inTask.result.checks, [{ key: 'app/unit', phase: 'green', exit: 0, files: ['src/orders.test.ts'] }]);
       assert.deepEqual((await review(context.runtime, [])).result.checks, []);
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  it('a failed check entry\'s last line reaches result.checks and the report; an entry without one prints none', async () => {
+    const context = await fixture();
+    try {
+      const dir = path.join(context.repo.root, '.ambicode', 'tasks', 'ORD-18');
+      await nodeFileSystem.mkdirp(dir);
+      let id = 0;
+      const entry = (name: string, exit: number, lastLine?: string) => JSON.stringify({ id: String(++id), at: '2026-09-20T09:00:00.000Z', kind: 'check', key: `app/${name}`, phase: 'green', exit, files: [], output: `.ambicode/tasks/ORD-18/checks/${name}_1.log`, bytes: 9, ms: 5, ...(lastLine === undefined ? {} : { lastLine }) });
+      await nodeFileSystem.writeText(path.join(dir, 'ledger.jsonl'), `${[entry('node', 1, "Error: Cannot find module 'vitest'"), entry('old', 1), entry('pass', 0)].join('\n')}\n`);
+      const { result } = await pinnedIn(context.runtime, 'ORD-18');
+      assert.deepEqual(result.checks.map((check) => [check.key, check.lastLine]), [['app/node', "Error: Cannot find module 'vitest'"], ['app/old', undefined], ['app/pass', undefined]]);
+      const report = renderReport({ result, resultPath: '/r/result.json' });
+      assert.match(report, /^ +app\/node: exit 1 .*FAILED.*last line: Error: Cannot find module 'vitest'$/m);
+      assert.doesNotMatch(report.split('\n').filter((row) => /app\/(old|pass)/.test(row)).join('\n'), /last line/);
     } finally {
       await context.dispose();
     }

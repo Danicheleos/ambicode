@@ -41,6 +41,8 @@ Judge the change on all of these; `category` is one of the eight names.
 
 Leave out what a formatter or linter owns, and defects the change does not touch. What needs a run to judge (rendering, timing, a live service) goes to `coverageNotes`; the same change still has structure, names and reuse to judge by reading.
 
+A finding states only what you read: a claim about code you did not open (a guard, a caller, a setup elsewhere) goes to `coverageNotes`, not into a finding or a note.
+
 Keep a finding when its `risk` or its `confidence` is at least `medium`: below that it costs the author more to read than it could save. `risk` is the impact if it is real (`low`, `medium`, `high`, `critical`); `confidence` is how sure you are (`low`, `medium`, `high`). No findings is a valid answer: nothing material in what you were given, not that the change is correct.
 
 ## Output
