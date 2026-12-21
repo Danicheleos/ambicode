@@ -42,9 +42,7 @@
         "builtin/common-errors",
         "builtin/common-security",
         "builtin/common-verification",
-        "builtin/common-checks",
-        "builtin/express-http",
-        "builtin/express-errors"
+        "builtin/common-checks"
       ],
       "checks": {
         "test": {
@@ -69,8 +67,7 @@
         "builtin/common-errors",
         "builtin/common-security",
         "builtin/common-verification",
-        "builtin/common-checks",
-        "builtin/python-quality"
+        "builtin/common-checks"
       ],
       "checks": {
         "test": {
@@ -90,13 +87,7 @@
     "builtin/common-errors",
     "builtin/common-security",
     "builtin/common-verification",
-    "builtin/common-checks",
-    "builtin/express-http",
-    "builtin/express-errors",
-    "builtin/python-quality"
-  ],
-  "packsThatDoNotFit": [
-    "angular-"
+    "builtin/common-checks"
   ],
   "conventions": [
     {

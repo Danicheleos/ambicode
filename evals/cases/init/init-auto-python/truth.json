@@ -13,8 +13,7 @@
         "builtin/common-errors",
         "builtin/common-security",
         "builtin/common-verification",
-        "builtin/common-checks",
-        "builtin/python-quality"
+        "builtin/common-checks"
       ],
       "checks": {
         "test": {
@@ -34,12 +33,7 @@
     "builtin/common-errors",
     "builtin/common-security",
     "builtin/common-verification",
-    "builtin/common-checks",
-    "builtin/python-quality"
-  ],
-  "packsThatDoNotFit": [
-    "angular-",
-    "express-"
+    "builtin/common-checks"
   ],
   "conventions": [
     {

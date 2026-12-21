@@ -27,7 +27,7 @@ requirements:
 #     exclude: ["**/*.test.*"]   # globs agents ignore
 #     ignored: [node_modules/]   # git-ignored, hidden from Glob results; init fills it
 #     packs: []                  # builtin/<id> from `config packs --list`; `config packs` copies each into policyFiles
-#     policyFiles: [.ambicode/policies/angular/angular-http.yaml]   # editable copies (replaces: builtin/<id>) and packs from /ambicode:rules
+#     policyFiles: [.ambicode/policies/common/common-design.yaml]   # editable copies (replaces: builtin/<id>) and packs from /ambicode:rules
 #     commands: { dev: "pnpm dev" }
 #     checks:                    # {file} is replaced for single-file runs
 #       test: { all: "pnpm vitest run", file: "pnpm vitest run {file}", tests: true }   # tests: true on a key whose command runs the project's test cases by file; a lint, typecheck, format or build key never gets it

@@ -41,11 +41,6 @@
     "builtin/common-verification",
     "builtin/common-checks"
   ],
-  "packsThatDoNotFit": [
-    "angular-",
-    "express-",
-    "python-quality"
-  ],
   "conventions": [
     {
       "id": "value-class-ids",

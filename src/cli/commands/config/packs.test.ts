@@ -11,12 +11,11 @@ import { FIXTURE_CONFIG, initConfig } from '#testing/fixtures/init-config';
 import { TempRepo } from '#testing/fixtures/temp-repo';
 import { configPacksCommand } from './packs.ts';
 
-const NAMED = ['builtin/angular-http', 'builtin/common-design', 'builtin/common-code', 'builtin/common-verification', 'builtin/common-checks'];
+const NAMED = ['builtin/common-design', 'builtin/common-code', 'builtin/common-verification', 'builtin/common-checks'];
 const NAMING_PACKS = FIXTURE_CONFIG.replace('packs: [builtin/common-design, builtin/common-code, builtin/common-errors, builtin/common-security, builtin/common-verification, builtin/common-checks]', `packs: [${NAMED.join(', ')}]`).replace(', e2e: { all: null, file: null }', '');
 
-async function angularRepo() {
+async function packsRepo() {
   const repo = await TempRepo.create();
-  await repo.write('package.json', '{"dependencies":{"@angular/core":"^20.0.0"}}\n');
   await repo.write('src/app/a.service.ts', 'export class A {}\n');
   await repo.commitAll('base');
   const runtime = await createRuntime({ cwd: repo.root });
@@ -27,22 +26,22 @@ async function angularRepo() {
 
 describe('config packs', () => {
   it('copies each built-in the config names to .ambicode/policies with replaces, lists it in policyFiles, keeps the config comments, copies nothing else, reports a name that is no built-in, and the copies load clean', async () => {
-    const { repo, runtime, config, run } = await angularRepo();
+    const { repo, runtime, config, run } = await packsRepo();
     try {
       const out = await run();
       const written = await runtime.fs.readText(config);
       assert.match(written, /^# kept/);
       const project = parseConfig(written).projects[0]!;
       assert.deepEqual(project.packs, [...NAMED, 'builtin/no-such-pack'], 'the named packs are left as written');
-      for (const file of ['angular/angular-http', 'common/common-design', 'common/common-verification', 'common/common-checks']) assert.ok(project.policyFiles.includes(`.ambicode/policies/${file}.yaml`), project.policyFiles.join(','));
-      assert.ok(!project.policyFiles.some((file) => /express|python/.test(file)));
-      const builtin = await runtime.fs.readText(path.join(builtinPoliciesDirectory(runtime.pluginRoot), 'angular', 'angular-http.yaml'));
-      const copy = await runtime.fs.readText(path.join(repo.root, '.ambicode/policies/angular/angular-http.yaml'));
-      assert.equal(copy, builtin.replace(/^id: .*$/m, (line) => `${line}\nreplaces: builtin/angular-http`), 'the built-in text verbatim plus the replaces line');
-      assert.match(out.text, /\+ builtin\/angular-http: \.ambicode\/policies\/angular\/angular-http\.yaml written/);
+      for (const file of ['common/common-design', 'common/common-verification', 'common/common-checks']) assert.ok(project.policyFiles.includes(`.ambicode/policies/${file}.yaml`), project.policyFiles.join(','));
+      assert.ok(!project.policyFiles.some((file) => /common-errors|common-security/.test(file)));
+      const builtin = await runtime.fs.readText(path.join(builtinPoliciesDirectory(runtime.pluginRoot), 'common', 'common-design.yaml'));
+      const copy = await runtime.fs.readText(path.join(repo.root, '.ambicode/policies/common/common-design.yaml'));
+      assert.equal(copy, builtin.replace(/^id: .*$/m, (line) => `${line}\nreplaces: builtin/common-design`), 'the built-in text verbatim plus the replaces line');
+      assert.match(out.text, /\+ builtin\/common-design: \.ambicode\/policies\/common\/common-design\.yaml written/);
       assert.match(out.text, /\+ builtin\/common-checks: \.ambicode\/policies\/common\/common-checks\.yaml written/, 'a project declaring no commands still gets the command-naming packs');
       assert.match(out.text, /- builtin\/no-such-pack: not a built-in pack/);
-      assert.ok(!(await runtime.fs.exists(path.join(repo.root, '.ambicode/policies/express'))), 'a pack the config does not name is not copied');
+      assert.ok(!(await runtime.fs.exists(path.join(repo.root, '.ambicode/policies/common/common-security.yaml'))), 'a pack the config does not name is not copied');
       const loaded = await loadPacksForProject({ fs: runtime.fs, project, builtinDirectory: builtinPoliciesDirectory(runtime.pluginRoot), repositoryRoot: repo.root });
       assert.deepEqual(loaded.diagnostics.map((entry) => entry.code), ['pack-missing'], 'only the unknown name is reported');
       const quality = loaded.packs.find((pack) => pack.pack.id === 'common-design')!;
@@ -53,31 +52,31 @@ describe('config packs', () => {
   });
 
   it('a second run leaves an edited copy byte-identical, reports it kept, and does not duplicate the policyFiles entry', async () => {
-    const { repo, runtime, config, run } = await angularRepo();
+    const { repo, runtime, config, run } = await packsRepo();
     try {
       await run();
-      const copyPath = path.join(repo.root, '.ambicode/policies/angular/angular-http.yaml');
+      const copyPath = path.join(repo.root, '.ambicode/policies/common/common-design.yaml');
       const edited = `${await runtime.fs.readText(copyPath)}\n# my edit\n`;
       await runtime.fs.writeText(copyPath, edited);
       const before = await runtime.fs.readText(config);
       const again = await run();
       assert.equal(await runtime.fs.readText(copyPath), edited);
       assert.equal(await runtime.fs.readText(config), before);
-      assert.match(again.text, /\+ builtin\/angular-http: \.ambicode\/policies\/angular\/angular-http\.yaml kept \(edited or existing\)$/m);
+      assert.match(again.text, /\+ builtin\/common-design: \.ambicode\/policies\/common\/common-design\.yaml kept \(edited or existing\)$/m);
     } finally {
       await repo.dispose();
     }
   });
 
   it('reports a built-in whose externalVersion differs from the copy, without touching the copy', async () => {
-    const { repo, runtime, run } = await angularRepo();
+    const { repo, runtime, run } = await packsRepo();
     try {
       await run();
-      const copyPath = path.join(repo.root, '.ambicode/policies/angular/angular-http.yaml');
-      const old = (await runtime.fs.readText(copyPath)).replace('"angular-v2"', '"angular-v0"');
+      const copyPath = path.join(repo.root, '.ambicode/policies/common/common-design.yaml');
+      const old = (await runtime.fs.readText(copyPath)).replace('"common-v3"', '"common-v0"');
       await runtime.fs.writeText(copyPath, old);
       const again = await run();
-      assert.match(again.text, /kept \(edited or existing\); builtin\/angular-http is angular-v2, your copy is angular-v0/);
+      assert.match(again.text, /kept \(edited or existing\); builtin\/common-design is common-v3, your copy is common-v0/);
       assert.equal(await runtime.fs.readText(copyPath), old);
     } finally {
       await repo.dispose();
@@ -85,13 +84,13 @@ describe('config packs', () => {
   });
 
   it('a copy and a builtin/<id> reference for the same pack resolve to one pack, the copy', async () => {
-    const { repo, runtime, run } = await angularRepo();
+    const { repo, runtime, run } = await packsRepo();
     try {
       await run();
-      const project = { ...parseConfig(await runtime.fs.readText(path.join(repo.root, '.ambicode/config.yaml'))).projects[0]!, packs: ['builtin/angular-http'] };
+      const project = { ...parseConfig(await runtime.fs.readText(path.join(repo.root, '.ambicode/config.yaml'))).projects[0]!, packs: ['builtin/common-design'] };
       const loaded = await loadPacksForProject({ fs: runtime.fs, project, builtinDirectory: builtinPoliciesDirectory(runtime.pluginRoot), repositoryRoot: repo.root });
       assert.deepEqual(loaded.diagnostics, []);
-      const same = loaded.packs.filter((pack) => pack.pack.id === 'angular-http');
+      const same = loaded.packs.filter((pack) => pack.pack.id === 'common-design');
       assert.equal(same.length, 1);
       assert.equal(same[0]!.origin, 'project');
     } finally {
@@ -100,7 +99,7 @@ describe('config packs', () => {
   });
 
   it('a copy the user took out of policyFiles stays out on the next run and is reported as not listed', async () => {
-    const { repo, runtime, config, run } = await angularRepo();
+    const { repo, runtime, config, run } = await packsRepo();
     try {
       await run();
       const document = parseDocument(await runtime.fs.readText(config));
@@ -118,19 +117,18 @@ describe('config packs', () => {
   it('a listed copy from the flat layout stands for the built-in: no second copy is written and the pack set loads clean', async () => {
     const repo = await TempRepo.create();
     try {
-      await repo.write('package.json', '{"dependencies":{"@angular/core":"^20.0.0"}}\n');
       await repo.write('src/app/a.service.ts', 'export class A {}\n');
       const runtime = await createRuntime({ cwd: repo.root });
-      const builtin = await runtime.fs.readText(path.join(builtinPoliciesDirectory(runtime.pluginRoot), 'angular', 'angular-http.yaml'));
-      await repo.write('.ambicode/policies/angular-http.yaml', builtin.replace(/^id: .*$/m, (line) => `${line}\nreplaces: builtin/angular-http`));
+      const builtin = await runtime.fs.readText(path.join(builtinPoliciesDirectory(runtime.pluginRoot), 'common', 'common-design.yaml'));
+      await repo.write('.ambicode/policies/common-design.yaml', builtin.replace(/^id: .*$/m, (line) => `${line}\nreplaces: builtin/common-design`));
       await repo.commitAll('base');
       const config = await initConfig(runtime, NAMING_PACKS);
       const document = parseDocument(await runtime.fs.readText(config));
-      document.setIn(['projects', 0, 'policyFiles'], document.createNode(['.ambicode/policies/angular-http.yaml']));
+      document.setIn(['projects', 0, 'policyFiles'], document.createNode(['.ambicode/policies/common-design.yaml']));
       await runtime.fs.writeText(config, document.toString());
       const out = await configPacksCommand.run(runtime, parseArgs('config packs', [], configPacksCommand.options));
-      assert.match(out.text, /builtin\/angular-http: \.ambicode\/policies\/angular-http\.yaml kept/);
-      assert.ok(!(await runtime.fs.exists(path.join(repo.root, '.ambicode/policies/angular/angular-http.yaml'))));
+      assert.match(out.text, /builtin\/common-design: \.ambicode\/policies\/common-design\.yaml kept/);
+      assert.ok(!(await runtime.fs.exists(path.join(repo.root, '.ambicode/policies/common/common-design.yaml'))));
       const project = parseConfig(await runtime.fs.readText(config)).projects[0]!;
       const loaded = await loadPacksForProject({ fs: runtime.fs, project, builtinDirectory: builtinPoliciesDirectory(runtime.pluginRoot), repositoryRoot: repo.root });
       assert.deepEqual(loaded.diagnostics, []);
@@ -140,12 +138,14 @@ describe('config packs', () => {
   });
 
   it('--list shows every built-in with its description and writes nothing', async () => {
-    const { repo, runtime, config } = await angularRepo();
+    const { repo, runtime, config } = await packsRepo();
     try {
       const before = await runtime.fs.readText(config);
       const out = await configPacksCommand.run(runtime, parseArgs('config packs', ['--list'], configPacksCommand.options));
-      assert.match(out.text, /^builtin\/angular-http - Angular HTTP access/m);
       assert.match(out.text, /^builtin\/common-design - Any project/m);
+      const listed = out.text.split('\n').filter((line) => line.startsWith('builtin/'));
+      assert.equal(listed.length, 6);
+      assert.ok(listed.every((line) => line.startsWith('builtin/common-')), listed.join('\n'));
       assert.equal(await runtime.fs.readText(config), before);
       assert.ok(!(await runtime.fs.exists(path.join(repo.root, '.ambicode/policies'))));
     } finally {

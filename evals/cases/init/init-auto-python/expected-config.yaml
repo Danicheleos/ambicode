@@ -39,7 +39,6 @@ projects:
       - builtin/common-security
       - builtin/common-verification
       - builtin/common-checks
-      - builtin/python-quality
     policyFiles:
       - .ambicode/policies/common/common-design.yaml
       - .ambicode/policies/common/common-code.yaml
@@ -47,7 +46,6 @@ projects:
       - .ambicode/policies/common/common-security.yaml
       - .ambicode/policies/common/common-verification.yaml
       - .ambicode/policies/common/common-checks.yaml
-      - .ambicode/policies/python/python-quality.yaml
     commands: {}
     checks:
       test:

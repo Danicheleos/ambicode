@@ -85,11 +85,7 @@ test('comment-reasons defaults to no comment, bounds its length, and refuses the
 });
 
 test('U26 every built-in pack loads', async () => {
-  const ids = [
-    ...COMMON_PACKS, 'common-checks', 'python-quality',
-    'angular-components', 'angular-architecture', 'angular-state', 'angular-http', 'angular-style',
-    'express-http', 'express-persistence', 'express-errors',
-  ];
+  const ids = [...COMMON_PACKS, 'common-checks'];
   const { packs, diagnostics } = await loadPacksForProject({
     fs: nodeFileSystem,
     project: project({
@@ -273,12 +269,12 @@ test('U05 replacement is explicit and whole-pack, and an implicit duplicate fail
 
   await write('replacement.yaml', [
     'schemaVersion: 1',
-    'id: python-quality',
+    'id: common-design',
     'authority: team',
-    'appliesTo: ["**/*.py"]',
+    'appliesTo: ["**/*"]',
     'activities: [review]',
-    'source: { location: "Project policy: python" }',
-    'replaces: builtin/python-quality',
+    'source: { location: "Project policy: design" }',
+    'replaces: builtin/common-design',
     'rules:',
     '  - id: only-rule',
     '    category: correctness',
@@ -287,15 +283,15 @@ test('U05 replacement is explicit and whole-pack, and an implicit duplicate fail
   ]);
   await write('duplicate.yaml', [
     'schemaVersion: 1',
-    'id: python-quality',
+    'id: common-design',
     'authority: team',
-    'appliesTo: ["**/*.py"]',
+    'appliesTo: ["**/*"]',
     'activities: [review]',
     'source: { location: "Accidental copy" }',
   ]);
 
   const replacing = project({
-    packs: ['builtin/python-quality'],
+    packs: ['builtin/common-design'],
     policyFiles: ['.ambicode/policies/replacement.yaml'],
   });
   const first = await loadPacksForProject({
@@ -309,10 +305,10 @@ test('U05 replacement is explicit and whole-pack, and an implicit duplicate fail
   assert.equal(first.packs[0]?.origin, 'project');
 
   const resolved = resolvePolicy({ activity: 'review', project: replacing, packs: first.packs, paths: [] });
-  assert.deepEqual(resolved.rules.map((rule) => rule.qualifiedId), ['python-quality/only-rule']);
+  assert.deepEqual(resolved.rules.map((rule) => rule.qualifiedId), ['common-design/only-rule']);
 
   const duplicating = project({
-    packs: ['builtin/python-quality'],
+    packs: ['builtin/common-design'],
     policyFiles: ['.ambicode/policies/duplicate.yaml'],
   });
   const second = await loadPacksForProject({
@@ -342,47 +338,26 @@ test('two built-in packs with one id are refused', async (t) => {
   await assert.rejects(listBuiltinPackFiles(nodeFileSystem, directory), (error: { code?: string }) => error.code === 'builtin-pack-duplicate');
 });
 
-test('U06 framework packs stay in their own scope', async () => {
-  const angular = project({
-    id: 'web',
-    root: 'apps/web',
-    packs: ['builtin/angular-components'],
-  });
-  const express = project({
-    id: 'api',
-    root: 'services/api',
-    packs: ['builtin/express-http'],
-  });
+test('U06 a project pack stays in its project root and its appliesTo globs', async (t) => {
+  const directory = await sandbox(t);
+  const scopedPack = (id: string, glob: string): string[] => [
+    'schemaVersion: 1', `id: ${id}`, 'authority: team', `appliesTo: ["${glob}"]`, 'activities: [review]', 'source: { location: "test" }', 'rules:',
+    `  - { id: only, category: architecture, instruction: Scoped., check: { kind: reviewer, explanation: x } }`,
+  ];
+  await writePack(directory, 'web-pack.yaml', scopedPack('web-pack', '**/*.js'));
+  await writePack(directory, 'api-pack.yaml', scopedPack('api-pack', '**/*.js'));
+  const web = project({ id: 'web', root: 'apps/web', policyFiles: ['.ambicode/policies/web-pack.yaml'] });
+  const api = project({ id: 'api', root: 'services/api', policyFiles: ['.ambicode/policies/api-pack.yaml'] });
+  const load = (config: ProjectConfig) => loadPacksForProject({ fs: nodeFileSystem, project: config, builtinDirectory: BUILTIN_DIRECTORY, repositoryRoot: directory });
+  const ids = (config: ProjectConfig, packs: Awaited<ReturnType<typeof load>>['packs'], paths: string[]): string[] => resolvePolicy({ activity: 'review', project: config, packs, paths }).rules.map((rule) => rule.qualifiedId);
 
-  const angularPacks = await loadPacksForProject({
-    fs: nodeFileSystem,
-    project: angular,
-    builtinDirectory: BUILTIN_DIRECTORY,
-    repositoryRoot: '/nowhere',
-  });
-  const expressPacks = await loadPacksForProject({
-    fs: nodeFileSystem,
-    project: express,
-    builtinDirectory: BUILTIN_DIRECTORY,
-    repositoryRoot: '/nowhere',
-  });
+  const webPacks = await load(web);
+  const apiPacks = await load(api);
+  assert.deepEqual([...webPacks.diagnostics, ...apiPacks.diagnostics], []);
 
-  const angularResolved = resolvePolicy({
-    activity: 'review',
-    project: angular,
-    packs: angularPacks.packs,
-    paths: ['services/api/src/order.controller.ts'],
-  });
-  assert.deepEqual(angularResolved.rules, []);
-
-  const expressResolved = resolvePolicy({
-    activity: 'review',
-    project: express,
-    packs: expressPacks.packs,
-    paths: ['services/api/src/order.controller.ts'],
-  });
-  assert.ok(expressResolved.rules.every((rule) => rule.packId === 'express-http'));
-  assert.ok(expressResolved.rules.length > 0);
+  assert.deepEqual(ids(web, webPacks.packs, ['services/api/src/order.js']), [], 'a path outside the project root');
+  assert.deepEqual(ids(api, apiPacks.packs, ['services/api/src/page.html']), [], 'a path the globs do not match');
+  assert.deepEqual(ids(api, apiPacks.packs, ['services/api/src/order.js']), ['api-pack/only']);
 });
 
 test('U06 activity filtering keeps read-only work out of check decisions', async () => {
@@ -402,14 +377,14 @@ test('U06 activity filtering keeps read-only work out of check decisions', async
 });
 
 test('U06 output ordering is deterministic and independent of declaration order', async () => {
-  const forward = project({ packs: [...COMMON_REFERENCES, 'builtin/python-quality'] });
-  const reverse = project({ packs: ['builtin/python-quality', ...COMMON_REFERENCES.toReversed()] });
+  const forward = project({ packs: [...COMMON_REFERENCES, 'builtin/common-checks'] });
+  const reverse = project({ packs: ['builtin/common-checks', ...COMMON_REFERENCES.toReversed()] });
 
   const a = await loadPacksForProject({ fs: nodeFileSystem, project: forward, builtinDirectory: BUILTIN_DIRECTORY, repositoryRoot: '/x' });
   const b = await loadPacksForProject({ fs: nodeFileSystem, project: reverse, builtinDirectory: BUILTIN_DIRECTORY, repositoryRoot: '/x' });
 
   const resolveWith = (config: ProjectConfig, packs: Awaited<ReturnType<typeof loadPacksForProject>>['packs']) =>
-    resolvePolicy({ activity: 'review', project: config, packs, paths: ['apps/web/a.py'] }).rules.map(
+    resolvePolicy({ activity: 'review', project: config, packs, paths: ['apps/web/a.ts'] }).rules.map(
       (rule) => rule.qualifiedId,
     );
 

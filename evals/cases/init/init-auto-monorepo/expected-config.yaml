@@ -74,8 +74,6 @@ projects:
       - builtin/common-security
       - builtin/common-verification
       - builtin/common-checks
-      - builtin/express-http
-      - builtin/express-errors
     policyFiles:
       - .ambicode/policies/common/common-design.yaml
       - .ambicode/policies/common/common-code.yaml
@@ -83,8 +81,6 @@ projects:
       - .ambicode/policies/common/common-security.yaml
       - .ambicode/policies/common/common-verification.yaml
       - .ambicode/policies/common/common-checks.yaml
-      - .ambicode/policies/express/express-http.yaml
-      - .ambicode/policies/express/express-errors.yaml
     commands: {}
     checks:
       test:
@@ -109,7 +105,6 @@ projects:
       - builtin/common-security
       - builtin/common-verification
       - builtin/common-checks
-      - builtin/python-quality
     policyFiles:
       - .ambicode/policies/common/common-design.yaml
       - .ambicode/policies/common/common-code.yaml
@@ -117,7 +112,6 @@ projects:
       - .ambicode/policies/common/common-security.yaml
       - .ambicode/policies/common/common-verification.yaml
       - .ambicode/policies/common/common-checks.yaml
-      - .ambicode/policies/python/python-quality.yaml
     commands: {}
     checks:
       test:

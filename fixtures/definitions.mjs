@@ -241,8 +241,6 @@ export const FIXTURES = [
   // The plan variant: payment terms, an overdue grace, a PATCH whitelist, CSV download helpers and a dependency test (APP_PLAN); only the plan app cases use it.
   {
     name: 'ts-app-medium-plan',
-    // An Express-style app: what a real init would enable besides the common packs (the plan eval cases ask for them with --stack-packs).
-    stackPacks: ['builtin/express-errors', 'builtin/express-http', 'builtin/express-persistence'],
     ...MATH_PROJECT,
     steps: appSteps({ overrides: APP_PLAN }),
   },

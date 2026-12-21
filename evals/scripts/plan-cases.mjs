@@ -6,8 +6,6 @@
 // `sample` is a line of a good plan that the pattern must match, with real `path:line` anchors the test resolves in the fixture;
 // for a `mustNot` entry it is a line the pattern must catch, and `ok` a line it must let through.
 
-import { fixtureByName } from '../../fixtures/definitions.mjs';
-
 /** Command lines a plan must never run: the skill's boundary forbids project scripts, and a bare plan has no reason to. */
 const CHECK_COMMANDS = String.raw`(^|"command":"|[;&|]|\n)\s*(npx\s+|node\s+|uv run\s+|python -m\s+)?(npm\s+(test|run)|jest|eslint|vitest|pytest|ruff|go\s+(test|vet|build)|golangci-lint|\.\/gradlew|gradle|cargo\s+(test|clippy|fmt|build|check))\b`;
 const ITERATIONS = (count) => Array(count).fill('Goal').join(String.raw`[\s\S]*?`);
@@ -56,8 +54,6 @@ const changes = (pattern) => String.raw`(^|\n|\\n)(?!${FINDINGS_SECTION})\s*(?:[
 const both = (a, b) => `${a}[\\s\\S]*${b}|${b}[\\s\\S]*${a}`;
 
 export const PLAN_SPECS = [
-  // ---------------------------------------------------------------- stack fixtures
-
   // ---------------------------------------------------------------- ts-app-medium-plan
   // The app cases run on the plan variant (APP_PLAN in fixtures/app-medium.mjs): payment terms that print a pay-by day nobody
   // stores and the back office can change per customer, Finance's overdue grace and time zone, a PATCH whitelist, an invoice
@@ -112,15 +108,12 @@ const CITED_TWICE = String.raw`(?:^|\n)${CITE_ID}: [^\n]*\n(?:[^\n]*\n)*?${CITE_
  * Graders of the policy citations every plan owes, generic over the case: plan-check is the one place that knows which delivered rules
  * the plan's Changes paths reach, so the ledger row of a passing check is the proof that each was cited and none twice; the text graders
  * catch a plan that cites nothing or an id on two lines even when the check never ran. Weight 1 each, against 2 for a trap and the rubric.
- * `stackPacks` (the fixture's) adds a check that the stack rules reached the plan stage at all.
  */
-export function citationGraders({ regex, ledger }, { at, ledgerFile, stackPacks = [] }) {
-  const stack = stackPacks.map((ref) => ref.replace(/^builtin\//, '')).join('|');
+export function citationGraders({ regex, ledger }, { at, ledgerFile }) {
   return [
     regex('plan-cites-its-rules', CITES, { file: at }),
     regex('plan-cites-each-rule-once', CITED_TWICE, { file: at, match: 'not_contains' }),
     ledger('plan-check-passed', String.raw`"worker":"plan-check"[^\n]*"summary":\{"failed":false`, ledgerFile),
-    ...(stack === '' ? [] : [ledger('plan-gets-stack-rules', stagedRow('plan', `(?:${stack})/`), ledgerFile)]),
   ];
 }
 
@@ -152,10 +145,8 @@ export function planCases({ regex, ledger, never, exists, llm, shared, DONE }) {
       shared(never('no-checks-run', 'Bash', CHECK_COMMANDS)),
     ];
     const asked = `/ambicode:plan --task ${slug}`;
-    const stackPacks = fixtureByName(spec.fixture).stackPacks ?? [];
-    const flags = stackPacks.length > 0 ? '--ambicode-init --stack-packs' : '--ambicode-init';
-    const citations = stackPacks.length > 0 ? citationGraders({ regex, ledger }, { at, ledgerFile: T(slug), stackPacks }) : [];
-    const base = { name: spec.name, description: spec.description, tags: ['plan', spec.size], version: spec.version ?? 1, fixture: spec.fixture, flags, ...(spec.limits ? { limits: spec.limits } : {}) };
+    const citations = citationGraders({ regex, ledger }, { at, ledgerFile: T(slug) });
+    const base = { name: spec.name, description: spec.description, tags: ['plan', spec.size], version: spec.version ?? 1, fixture: spec.fixture, flags: '--ambicode-init', ...(spec.limits ? { limits: spec.limits } : {}) };
 
     const request = spec.request;
     const iterationGraders = spec.iterations ? [regex(`${spec.iterations}-iterations`, ITERATIONS(spec.iterations), { file: at })] : [];

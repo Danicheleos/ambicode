@@ -1,6 +1,6 @@
 // $0 offline: what the plan route delivers as policy before the draft, on real plan.md files.
 //   node evals/scripts/policy-plan-bench.mjs --collect   rebuild bench/policy-plan/plans.json from PLAN_ARCHIVE (the eval-archive traces/plugin directory)
-//   node evals/scripts/policy-plan-bench.mjs [--out f]   run both setups, print markdown   (also: policy-bench.mjs --plan)
+//   node evals/scripts/policy-plan-bench.mjs [--out f]   run the shipped setup, print markdown   (also: policy-bench.mjs --plan)
 // Delivered: the plan stage on the run's own map paths, whole rules (the packs whose appliesTo match the map's files). Truth: every plan rule that
 // resolves on the plan's Changes paths, which is what the plan must cite. A plan with no Changes path has no truth and is counted apart.
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -71,13 +71,12 @@ export function collectPlans(archive) {
   return plans;
 }
 
-/** A scratch repository per fixture and setup: the fixture and, for the express setup, the stack packs the fixture declares. */
+/** A scratch repository per fixture and setup: the fixture with the shipped packs. */
 async function makeWorld(fixtureName, setup, scratchRoot) {
   const dir = path.join(scratchRoot, `${fixtureName}-${setup}`);
   const { materialize } = await import('../../fixtures/materialize.mjs');
   const { fixtureByName } = await import('../../fixtures/definitions.mjs');
-  const fixture = fixtureByName(fixtureName);
-  await materialize(fixture, dir, { ambicodeInit: true, stackPacks: setup === 'express' && (fixture.stackPacks ?? []).length > 0 });
+  await materialize(fixtureByName(fixtureName), dir, { ambicodeInit: true });
   return dir;
 }
 
@@ -132,7 +131,7 @@ export async function main(argv) {
     process.stdout.write(`${plans.length} plans written to bench/policy-plan/plans.json, ${plans.filter((plan) => plan.changes.length === 0).length} without Changes paths\n`);
     return;
   }
-  const text = renderPlans({ shipped: await runPlans('shipped'), express: await runPlans('express') });
+  const text = renderPlans({ shipped: await runPlans('shipped') });
   const out = argv.indexOf('--out');
   if (out !== -1) writeFileSync(path.resolve(argv[out + 1]), text);
   process.stdout.write(text);

@@ -218,24 +218,18 @@ describe('the plan app variant', () => {
   });
 });
 
-describe('plan cases on a fixture that ships stack packs', () => {
-  const stacked = planCases.filter((c) => (fixtureByName(c.fixture).stackPacks ?? []).length > 0);
-  const GRADERS = ['plan-cites-its-rules', 'plan-cites-each-rule-once', 'plan-check-passed', 'plan-gets-stack-rules'];
+describe('plan cases carry the citation graders', () => {
+  const GRADERS = ['plan-cites-its-rules', 'plan-cites-each-rule-once', 'plan-check-passed'];
 
-  it('is the vague app case; the plugin arm installs the stack packs, the bare arm does not', () => {
-    assert.deepEqual(stacked.map((c) => c.name).sort(), ['plan-app-vague']);
-    for (const c of stacked) {
-      assert.match(FILES.get(`${caseDir('cases', c.name)}/scaffold.sh`), /--ambicode-init --stack-packs/, c.name);
-      if (c.bare !== null) assert.doesNotMatch(FILES.get(`${caseDir('bare', c.name)}/scaffold.sh`), /--ambicode-init|--stack-packs/, c.name);
-    }
-    for (const c of planCases.filter((other) => !stacked.includes(other))) {
-      assert.doesNotMatch(FILES.get(`${caseDir('cases', c.name)}/scaffold.sh`), /--stack-packs/, c.name);
-      for (const grader of GRADERS) assert.equal(FILES.has(`${caseDir('cases', c.name)}/graders/${grader}.md`), false, `${c.name} ${grader}`);
+  it('the plugin arm installs the config; the bare arm does not', () => {
+    for (const c of planCases) {
+      assert.match(FILES.get(`${caseDir('cases', c.name)}/scaffold.sh`), /--ambicode-init( |$)/m, c.name);
+      if (c.bare !== null) assert.doesNotMatch(FILES.get(`${caseDir('bare', c.name)}/scaffold.sh`), /--ambicode-init/, c.name);
     }
   });
 
-  it('carry the citation graders at weight 1, one set of patterns shared by every case, and no bare-arm copy', () => {
-    for (const c of stacked) {
+  it('at weight 1, one set of patterns shared by every case, and no bare-arm copy', () => {
+    for (const c of planCases) {
       for (const grader of GRADERS) {
         assert.equal(graderOf(c.name, grader).weight, 1, `${c.name} ${grader}`);
         assert.equal(FILES.has(`${caseDir('bare', c.name)}/graders/${grader}.md`), false, `${c.name} ${grader} must not grade the bare arm`);
@@ -247,22 +241,18 @@ describe('plan cases on a fixture that ships stack packs', () => {
   it('grade a plan on its own text: one line per id passes, a second line fails, any pack id counts', () => {
     const cites = new RegExp(graderOf('plan-app-vague', 'plan-cites-its-rules').pattern);
     const once = new RegExp(graderOf('plan-app-vague', 'plan-cites-each-rule-once').pattern);
-    assert.ok(cites.test('## Policies\n- express-http/single-response: applied at src/reports/routes.js:5\n'));
+    assert.ok(cites.test('## Policies\n- common-errors/outbound-timeouts: applied at src/reports/routes.js:5\n'));
     assert.ok(cites.test('common-design/need: not applicable: no new surface'));
-    assert.ok(!cites.test('## Policies\nexpress-http/single-response is relevant\n'));
-    assert.ok(!once.test('common-design/need: applied at a.js:1, b.js:2\nexpress-http/single-response: not applicable: x\n'));
-    assert.ok(once.test('common-design/need: applied at a.js:1\nexpress-http/single-response: not applicable: x\ncommon-design/need: applied at b.js:2\n'));
+    assert.ok(!cites.test('## Policies\ncommon-errors/outbound-timeouts is relevant\n'));
+    assert.ok(!once.test('common-design/need: applied at a.js:1, b.js:2\ncommon-errors/outbound-timeouts: not applicable: x\n'));
+    assert.ok(once.test('common-design/need: applied at a.js:1\ncommon-errors/outbound-timeouts: not applicable: x\ncommon-design/need: applied at b.js:2\n'));
     assert.ok(once.test('- `common-design/need`: applied at a.js:1\n- common-design/need: not applicable: x\n'));
   });
 
-  it('read the ledger: the check passed once, and a plan-stage policy row carries a stack pack rule', () => {
+  it('read the ledger: the check passed once', () => {
     const passed = new RegExp(graderOf('plan-app-vague', 'plan-check-passed').pattern);
     assert.ok(passed.test('{"kind":"worker","worker":"plan-check","outcome":"ran","ms":3,"artifact":null,"summary":{"failed":false,"anchorsBad":0}}'));
     assert.ok(!passed.test('{"kind":"worker","worker":"plan-check","outcome":"ran","ms":3,"artifact":null,"summary":{"failed":true,"anchorsBad":0,"policyRepeated":["a/b"]}}'));
-    const stack = new RegExp(graderOf('plan-app-vague', 'plan-gets-stack-rules').pattern);
-    assert.ok(stack.test('{"kind":"policy","route":"plan","activity":"plan","ids":["common-design/need","express-http/single-response"]}'));
-    assert.ok(!stack.test('{"kind":"policy","route":"plan","activity":"review","ids":["express-http/single-response"]}'));
-    assert.ok(!stack.test('{"kind":"policy","route":"plan","activity":"plan","ids":["common-design/need"]}'));
   });
 });
 

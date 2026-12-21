@@ -89,12 +89,12 @@ names a specific Angular or Express API would therefore be stated with more
 confidence than the evidence supports, and a reviewer repeating it would produce
 findings that are wrong on a project one major version away.
 
-They were dropped rather than carried with a caveat. Each affected pack records
-the reason in its own `source.location`, so the omission is visible where the
-rules are, not only here.
+They were dropped rather than carried with a caveat. The Angular and Express
+packs that kept the version-independent rest were later removed entirely: see
+[Stack packs were removed](#stack-packs-were-removed).
 
-What survived from those packs is the part that does not depend on a version:
-responsibility, ownership, error semantics, and boundary typing.
+What survived is the part that does not depend on a version: responsibility,
+ownership, error semantics, and boundary typing, now in the `common-*` packs.
 
 ## Common
 
@@ -112,38 +112,14 @@ responsibility, ownership, error semantics, and boundary typing.
 `common-checks` carries no rules. It exists to declare command policy — which of
 the project's own configured checks may run — and nothing else.
 
-## Angular (chosen by init when `package.json` names `@angular/core`)
+## Stack packs were removed
 
-| Pack | Rules | Disposition |
-|---|---|---|
-| `angular-components` | `component-responsibility` (size folded in), `template-duplication` | Responsibility and size guidance retained. Component API conventions dropped: version-sensitive. |
-| `angular-architecture` | `follow-declared-structure`, `shared-code-placement` | Reframed around what the project already declares. The unrequested-migration concern is now `common-design/scope`. |
-| `angular-state` | `state-owner`, `representation-conversions` | Retained. Named state libraries dropped: a project's choice is not a defect. Subscription lifetime is covered by `common-code/effects`. |
-| `angular-http` | `duplicate-requests`, `cross-cutting-http-concerns` | Retained as transport concerns that hold across versions. Specific `HttpClient` API expectations dropped. Response validation and error semantics are covered by `common-security/data-boundary` and `common-errors/error-honesty`. |
-| `angular-style` | `honest-types` | Lint-restating and shape-mapping rules dropped (`common-code/naming`, `common-security/data-boundary` cover them). Folder-naming conventions dropped. |
-
-## Express (chosen by init when `package.json` names `express`)
-
-Doc 05 asks for general HTTP safety to be separated from Express- and
-version-specific assumptions. That split is the reason there are three packs. `express-style` (its one rule, `untrusted-boundary-typing`) was dropped: `common-security/data-boundary` and `angular-style/honest-types` cover it.
-
-| Pack | Rules | Disposition |
-|---|---|---|
-| `express-http` | `authorization-on-scoped-routes`, `single-response`, `security-middleware-order`, `handler-responsibility` | General HTTP correctness, retained. Runtime request validation is `common-security/data-boundary`. |
-| `express-errors` | `classified-errors`, `no-synchronous-io-on-request-path` | Retained. Secrets, logging and outbound timeouts moved to `common-security/no-secret-exposure`, `common-errors/configured-logger`, `/outbound-timeouts`. |
-| `express-persistence` | `bounded-reads`, `write-conflict-behaviour`, `client-controlled-shapes`, `persistence-types-stay-internal` | Retained as ORM-independent. The required ORM and the feature-slice migration are **gone**, per doc 05. Query-input safety is `common-security/untrusted-input-allowlist`. |
-
-## Python (new)
-
-Written from scratch. Doc 05 is explicit that TypeScript framework rules must not
-be translated mechanically, and none were.
-
-| Pack | Rules |
-|---|---|
-| `python-quality` | `exception-specificity`, `resource-lifetime`, `mutable-default-arguments`, `async-blocking-calls`, `import-side-effects` |
-
-`mutable-default-arguments` and `import-side-effects` have no TypeScript
-counterpart; they exist because the language makes those mistakes easy.
+The built-ins are the six `common-*` packs. `angular-components`, `angular-architecture`,
+`angular-state`, `angular-http`, `angular-style`, `express-http`, `express-errors`,
+`express-persistence` and `python-quality` no longer ship. A config that names one in `packs`
+fails with `pack-missing`, and a copy with `replaces: builtin/<one of them>` fails with
+`pack-replaces-missing`. Drop the name from `packs`. To keep the rules, delete the `replaces:`
+line of the copy in `.ambicode/policies/` and leave it in `policyFiles`: it is then a project pack.
 
 ## `common-quality` was split into purpose packs
 
@@ -156,10 +132,9 @@ and `investigate` is dropped everywhere. Rules narrowed to `plan` and `review`
 `data-boundary` no longer reaches `task`, and the `common-code`, `common-errors`
 and `common-verification` rules no longer reach `plan`. Eight rules are new:
 `scope`, `callers`, `no-secret-exposure`, `untrusted-input-allowlist`,
-`outbound-timeouts`, `configured-logger`, `no-check-evasion`, `unobserved-async`. Built-in packs now live in
-folders by ecosystem (`policies/common/`, `angular/`, `express/`, `python/`); the
-folder is not part of the id, which is still `builtin/<id>`. `config packs`
-mirrors the folder: `.ambicode/policies/common/common-design.yaml`.
+`outbound-timeouts`, `configured-logger`, `no-check-evasion`, `unobserved-async`. Built-in packs live in
+`policies/common/`; the folder is not part of the id, which is still `builtin/<id>`.
+`config packs` mirrors the folder: `.ambicode/policies/common/common-design.yaml`.
 
 | New pack | Rules (formerly `common-quality/<rule>`) |
 |---|---|
