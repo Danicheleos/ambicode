@@ -35,7 +35,7 @@ function configWarnings(config: AmbicodeConfig, trackedFiles: readonly string[])
   })];
 }
 
-/** The zod schema is the one source of truth; this lists every issue at once so one corrective Write can fix them all. */
+/** The zod schema is the one source of truth; this lists every issue at once so one corrective Edit can fix them all. */
 export const configValidateCommand: CliCommand = {
   name: 'config validate',
   summary: `Check ${CONFIG_FILE} against the schema.`,

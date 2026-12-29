@@ -159,7 +159,8 @@ The plugin ships one hook manifest, `hooks/hooks.json`, registering eight
 events with seventeen handler entries: `PostToolUse` (matchers `mcp__.*`, `WebFetch`,
 `AskUserQuestion`, `Agent|Task` and `Glob`), `PreToolUse` (`Agent|Task` to
 `ambicode hook`, which sets the `model` and `effort` of an `ambicode:*` subagent
-launch from `.ambicode/config.yaml` through `updatedInput` and never answers a
+launch from `.ambicode/config.yaml` (the scout, from `templates/config.yaml` when
+the config does not load) through `updatedInput` and never answers a
 permission decision; the rest routed to
 `${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs`: `Bash` with the `if` rows `git *`,
 `glab mr*`, `*.ambicode/*` and `*ambicode.mjs*`, then `Write|Edit|MultiEdit|NotebookEdit`),

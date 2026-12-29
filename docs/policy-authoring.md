@@ -113,9 +113,10 @@ touched files before the draft, so it gets every pack of the plan activity, whol
 
 ## Choosing built-in packs
 
-Packs are chosen, not detected: init picks each project's `packs: [builtin/<id>]` from
-`ambicode config packs --list` (every built-in's id and its one-line `description`)
-by what the scout found in that project. `ambicode config packs` copies
+Packs are not detected: the config template names all six common-* built-ins in each
+project's `packs: [builtin/<id>]`, and init keeps them. Edit `packs` to drop or add one;
+`ambicode config packs --list` prints every built-in's id and its one-line `description`.
+`ambicode config packs` copies
 every built-in a project names to `.ambicode/policies/<group>/<id>.yaml`
 (the built-in's text plus `replaces: builtin/<id>`, comments included), adds the
 copy to the project's `policyFiles`, and reports a name that is no built-in. A pack

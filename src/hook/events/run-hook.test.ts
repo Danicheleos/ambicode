@@ -6,6 +6,7 @@ import { initConfig } from '#testing/fixtures/init-config';
 import { createRuntime } from '#composition/root';
 import { nodeFileSystem } from '#platform/ports/filesystem';
 import { TempRepo } from '#testing/fixtures/temp-repo';
+import { parse as parseYaml } from 'yaml';
 import { runHook } from './run-hook.ts';
 
 async function fixtureWithPack(): Promise<{ repo: TempRepo; dispose(): Promise<void> }> {
@@ -106,6 +107,49 @@ describe('G/H: ambicode hook', () => {
       const bare = await TempRepo.create();
       try {
         assert.deepEqual(await launch('ambicode:implementer', bare.root), {}, 'a repository with no config');
+      } finally {
+        await bare.dispose();
+      }
+    } finally {
+      await dispose();
+    }
+  });
+
+  it('PreToolUse on the scout takes the template default when the config does not load, so `/ambicode:init` after "run /ambicode:init again" still runs it on the template model; the other agents set nothing', async () => {
+    const { repo, dispose } = await fixtureWithPack();
+    try {
+      const configPath = path.join(repo.root, '.ambicode', 'config.yaml');
+      await nodeFileSystem.writeText(configPath, (await nodeFileSystem.readText(configPath)).replace(/^schemaVersion: \d+$/m, 'schemaVersion: 5'));
+      const runtime = await createRuntime({ cwd: repo.root });
+      const template = parseYaml(await nodeFileSystem.readText(path.join(runtime.pluginRoot, 'templates', 'config.yaml'))) as { skills: { init: { scout: { model: string; effort: string } } } };
+      const { model, effort } = template.skills.init.scout;
+      const launch = (subagentType: string, cwd = repo.root) =>
+        runHook(runtime, JSON.stringify({ hook_event_name: 'PreToolUse', session_id: randomUUID(), cwd, tool_name: 'Agent', tool_input: { description: 'd', prompt: 'p', subagent_type: subagentType } }));
+      const stderr = process.stderr.write.bind(process.stderr);
+      let written = '';
+      process.stderr.write = ((chunk: string) => ((written += String(chunk)), true)) as typeof process.stderr.write;
+      try {
+        assert.deepEqual(await launch('ambicode:scout'), {
+          hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { description: 'd', prompt: 'p', subagent_type: 'ambicode:scout', model, effort } },
+        });
+        assert.match(written, /ambicode hook PreToolUse: .*schemaVersion 5, not 6/, 'the config error is still reported the way runHook reports one');
+        written = '';
+        assert.deepEqual(await launch('ambicode:implementer'), {}, 'a config that does not load leaves the other agents on the session model');
+        assert.match(written, /schemaVersion 5/);
+        written = '';
+        const bare = await TempRepo.create();
+        try {
+          await launch('ambicode:scout', bare.root);
+          assert.equal(written, '', 'a missing config stays quiet');
+        } finally {
+          await bare.dispose();
+        }
+      } finally {
+        process.stderr.write = stderr;
+      }
+      const bare = await TempRepo.create();
+      try {
+        assert.deepEqual((await launch('ambicode:scout', bare.root) as { hookSpecificOutput: { updatedInput: object } }).hookSpecificOutput.updatedInput, { description: 'd', prompt: 'p', subagent_type: 'ambicode:scout', model, effort }, 'no config at all');
       } finally {
         await bare.dispose();
       }

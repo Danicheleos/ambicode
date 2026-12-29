@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { projectForPath } from '#modules/config/workspace';
 import { DECLARATION_PATTERNS } from '#types/modules/ecosystems';
+import { parse as parseYaml } from 'yaml';
+import { listBuiltinPackFiles } from '#modules/policy/packs/builtin';
+import { builtinPoliciesDirectory } from '#util/plugin-root';
 import { loadConfig, parseConfig } from './load.ts';
 import { normalizeRelative, toProjectRelative } from '#util/paths';
 import { nodeFileSystem } from '#platform/ports/filesystem';
@@ -168,6 +171,11 @@ test('context holds maxTotalTokens alone: it is required and positive, and the n
   const body = `projects:\n${ONE}\n`;
   assert.doesNotThrow(() => parseConfig(`${template.split('projects:')[0]}${body}`));
   assert.doesNotMatch(template, /maxFileTokens|maxIndexTokens/);
+  // Every fresh init copies these: a renamed built-in would give `pack-missing` on each one.
+  const builtins = (await listBuiltinPackFiles(nodeFileSystem, builtinPoliciesDirectory(REPO_ROOT))).map((file) => `builtin/${file.id}`);
+  const named = parseYaml(template).projects[0].packs as string[];
+  assert.equal(named.length, 6);
+  for (const id of named) assert.ok(builtins.includes(id), `${id} is not a built-in pack`);
   for (const broken of [template.replace(/ {2}maxTotalTokens: 60000.*\n/, ''), template.replace('maxTotalTokens: 60000', 'maxTotalTokens: 0'), template.replace('maxTotalTokens: 60000', 'maxTotalTokens: 60000\n  maxFileTokens: 2500'), template.replace('maxTotalTokens: 60000', 'maxTotalTokens: 60000\n  maxIndexTokens: 5000')]) {
     assert.throws(() => parseConfig(`${broken.split('projects:')[0]}${body}`), (error: Error & { code?: string }) => error.code === 'config-invalid');
   }

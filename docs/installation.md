@@ -63,14 +63,14 @@ In the target repository, start or restart Claude Code and run:
    and its location), and open questions. It opens no source file by default.
 3. Meanwhile the skill reads the manifests to fill in each project's
    commands and checks.
-4. It writes `.ambicode/config.yaml` once, naming each project's built-in packs
-   (chosen from `ambicode config packs --list`). `ambicode config packs` then copies
+4. It writes `.ambicode/config.yaml` once; every project keeps the template's
+   `packs` (the six common-* built-ins). `ambicode config packs` then copies
    the named built-ins to
    `.ambicode/policies/<folder>/<id>.yaml` (with `replaces: builtin/<id>`, listed in
    `policyFiles`) so you can read and edit them.
    An existing copy is never overwritten. `.ambicode/` is gitignored, so the
    copies are per-user. `ambicode config
-   validate` follows; errors get one corrective write.
+   validate` follows; reported problems are fixed with an edit.
 5. Candidate rules (the scout's conventions, and unless `--auto` a web search and
    the user's own) are drafted into `.ambicode/policies/drafts/` and handed to
    the `/ambicode:rules` route, where the user applies them. Init writes no rule

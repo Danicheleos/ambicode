@@ -86,6 +86,8 @@ describe('P2.2/P2.3 shipped skill content', () => {
       // Write/Edit grants carry the path boundary the skill body promises; `task`
       // edits anything in the checkout, so its bound is `**`.
       for (const grant of tools.split(',').map((entry) => entry.trim())) {
+        // init was space-separated until 2026-12-29, which this loop read as one Bash entry and never reached its Write grants.
+        assert.ok(!/\)\s+[A-Z]|^\w+\s+\w/.test(grant), `${what}: grants are comma-separated, got "${grant}"`);
         if (!/^(Write|Edit)/.test(grant)) continue;
         assert.ok(/^(Write|Edit)\(.+\)/.test(grant), `${what}: ${grant} must be path-scoped`);
         // A bare `.ambicode/...` is relative to the session directory; the route writes to the repo-root path, so a session started in a subdirectory was denied (2026-10-26).
@@ -450,7 +452,10 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     // A bare `.ambicode/...` rule is relative to the session directory: from a subdirectory the Write to the repo-root path was denied (2026-10-26, dontAsk, $0.13).
     assert.match(tools, /Write\(\/\/\*\*\/\.ambicode\/config\.yaml\)/);
     assert.match(tools, /Write\(\/\/\*\*\/\.ambicode\/policies\/drafts\/\*\*\)/);
-    assert.doesNotMatch(tools.replace(/Write\(\/\/\*\*\/\.ambicode\/(config\.yaml|policies\/drafts\/\*\*)\)/g, ''), /Edit|Write/);
+    // Edit fixes what `config validate` and `policy check` report (traces of 8 runs: Write was never used for it, 5 used an ungranted Edit, 3 sed/perl), on the same two paths.
+    assert.match(tools, /Edit\(\/\/\*\*\/\.ambicode\/config\.yaml\)/);
+    assert.match(tools, /Edit\(\/\/\*\*\/\.ambicode\/policies\/drafts\/\*\*\)/);
+    assert.doesNotMatch(tools.replace(/(Write|Edit)\(\/\/\*\*\/\.ambicode\/(config\.yaml|policies\/drafts\/\*\*)\)/g, ''), /Edit|Write/);
   });
 
   it('init gives the scout a prompt that asks only for its report, and the scout writes nothing', async () => {
@@ -462,16 +467,18 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     assert.doesNotMatch(launch, /write the context/);
   });
 
-  it('init tells the model to write pack ids as listed and never to alias a command', async () => {
+  it('init keeps the template packs in every project and tells the model never to alias a command', async () => {
     const content = await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8');
-    // go-2 (06-46-23) copied bare ids without `builtin/`; mono-2 (06-48-53) and ts-2 (06-07-47) aliased the CLI to $A and the guard blocked it.
-    assert.match(content, /ids exactly as it prints them/);
+    // Since c2 the six common-* packs are the only built-ins, so there is nothing to choose: one of 10 runs (2026-12-29) lost two packs by choosing. mono-2 (06-48-53) and ts-2 (06-07-47) aliased the CLI to $A and the guard blocked it.
+    assert.match(content, /every project keeps the template's `packs`/);
+    assert.doesNotMatch(content, /config packs --list/);
     assert.match(content, /never alias a command to a shell variable/);
   });
 
   it('init step 4 names the tests marker: it goes only on the key that runs tests by file, or the task route never writes the plan\'s tests first', async () => {
     const step = (await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8')).split('\n').find((line) => line.startsWith('4. '));
-    assert.match(step ?? '', /checks\.<name>\.\{all,file,tests\}.*`tests: true` only on the key running tests by file/);
+    // 8 of 10 runs (2026-12-29) broke the schema: 5 wrote `tests: null`, 3 wrote `tests: true` on a key with no file form.
+    assert.match(step ?? '', /checks\.<name>\.\{all,file\}.*a missing form is `null`\)\. `tests: true` only on the key whose `file` form runs the project's test cases; no other key has `tests`/);
   });
 
   it('init says a chain repeats the full script path, so the alias has an exit', async () => {
@@ -480,12 +487,12 @@ describe('09-R3/09-W1: the init skill and the init skill steps', () => {
     assert.match(content, /never alias a command to a shell variable \(a chain repeats the full path\)/);
   });
 
-  it('init batches the post-scout steps: references and --list read while the scout runs, config and drafts in one turn, the checks in one call', async () => {
+  it('init batches the post-scout steps: references read while the scout runs, config and drafts in one turn, the checks in one call', async () => {
     const content = await readFile(path.join(SKILLS_DIR, 'init', 'SKILL.md'), 'utf8');
     const steps = content.split('\n').filter((line) => /^\d+\. /.test(line));
     const step = (n: number) => steps.find((line) => line.startsWith(`${n}. `)) ?? '';
     // Trace analysis of 15 runs: ~6.1 serial main turns after the scout; each read or check in its own turn.
-    assert.match(step(3), /Launch `ambicode:scout`[\s\S]*Same turn, in parallel[\s\S]*references\/rules\.md[\s\S]*pack-format\.md[\s\S]*config packs --list/);
+    assert.match(step(3), /Launch `ambicode:scout`[\s\S]*Same turn, in parallel[\s\S]*references\/rules\.md[\s\S]*pack-format\.md/);
     // runFormat runs the file form as written and counts the bytes it changed (format.test.ts): a check-only form formats nothing.
     assert.match(step(4), /`format\.file` rewrites the file/);
     assert.match(step(5), /On its report, parallel Writes in one turn: `\.ambicode\/config\.yaml`[\s\S]*and step 6's drafts/);

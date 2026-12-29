@@ -21,8 +21,8 @@ The field-by-field reference for `.ambicode/policies/<id>.yaml`. The worked exam
 - **Per-rule `activities`** — optional on a rule; it narrows the pack's value
   for that rule (a rule cannot list an activity its pack does not carry), and
   an absent one means the pack's.
-- **`description`** — optional, one line on what the pack covers; init lists it
-  beside each built-in id so the model can choose packs. A project pack is
+- **`description`** — optional, one line on what the pack covers; `config packs
+  --list` prints it beside each built-in id. A project pack is
   enabled by `policyFiles`.
 - **`category`** — `code-style`, `architecture`, `correctness`, `security`, or
   `workflow`.

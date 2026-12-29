@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { dirKindFor } from '#types/defaults';
 import { createRuntime } from '#composition/root';
 import { EMPTY_HOOK_OUTPUT, HookInput, type AdditionalContextHookOutput, type RouteHookDeps, type HookDeps } from '#types/hook';
@@ -108,14 +110,15 @@ export async function runHook(runtime: Runtime, rawStdin: string, injected?: Hoo
         return EMPTY_HOOK_OUTPUT;
     }
   } catch (error) {
-    process.stderr.write(`ambicode hook ${input.hook_event_name}: ${error instanceof Error ? (error.stack ?? error.message).split('\n').slice(0, 3).join(' | ') : String(error)}\n`);
-    await recordHookFailure(runtime, input, error instanceof Error ? error.message : String(error));
+    await recordHookFailure(runtime, input, error);
     return EMPTY_HOOK_OUTPUT;
   }
 }
 
-/** A live route keeps the failure in its ledger, where the report lists it; this runs in the catch, so it never throws. */
-async function recordHookFailure(runtime: Runtime, input: HookInput, message: string): Promise<void> {
+/** The failure goes to stderr, and a live route keeps it in its ledger, where the report lists it; this runs in the catch, so it never throws. */
+async function recordHookFailure(runtime: Runtime, input: HookInput, error: unknown): Promise<void> {
+  process.stderr.write(`ambicode hook ${input.hook_event_name}: ${error instanceof Error ? (error.stack ?? error.message).split('\n').slice(0, 3).join(' | ') : String(error)}\n`);
+  const message = error instanceof Error ? error.message : String(error);
   try {
     const found = await repositoryOf(runtime, input);
     if (typeof found === 'string') return;
@@ -195,12 +198,18 @@ async function handlePreToolUse(runtime: Runtime, input: HookInput): Promise<unk
   if (agent === undefined || !Object.hasOwn(AGENT_RUN, agent)) return EMPTY_HOOK_OUTPUT;
   const found = await repositoryOf(runtime, input);
   if (typeof found === 'string') return EMPTY_HOOK_OUTPUT;
-  const loaded = await loadConfig(runtime.fs, found.repositoryRoot).catch((error: unknown) => {
-    if (isAmbicodeError(error) && error.code === 'config-missing') return null;
-    throw error;
-  });
-  if (loaded === null) return EMPTY_HOOK_OUTPUT;
-  const { model, effort } = AGENT_RUN[agent]!(loaded.config.skills);
+  let skills: AmbicodeConfig['skills'];
+  try {
+    skills = (await loadConfig(runtime.fs, found.repositoryRoot)).config.skills;
+  } catch (error) {
+    if (!isAmbicodeError(error)) throw error;
+    // Init launches the scout before it rewrites a config that does not load (old schemaVersion), so the scout takes the template's default.
+    if (agent === 'scout' && error.code !== 'config-missing') await recordHookFailure(runtime, input, error);
+    if (agent === 'scout') skills = (parseYaml(await runtime.fs.readText(path.join(runtime.pluginRoot, 'templates', 'config.yaml'))) as { skills: AmbicodeConfig['skills'] }).skills;
+    else if (error.code === 'config-missing') return EMPTY_HOOK_OUTPUT;
+    else throw error;
+  }
+  const { model, effort } = AGENT_RUN[agent]!(skills);
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, model, effort } } };
 }
 

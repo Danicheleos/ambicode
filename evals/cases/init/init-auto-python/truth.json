@@ -62,37 +62,5 @@
       "location": "src/tidewatch/plugins/sources/buoy_csv/plugin.py:4"
     }
   ],
-  "contributorDocument": "notes/field-notes.md",
-  "modules": [
-    "modules/src/tidewatch/overview.md",
-    "modules/src/tidewatch/api/overview.md",
-    "modules/src/tidewatch/api/handlers.md",
-    "modules/src/tidewatch/app/overview.md",
-    "modules/src/tidewatch/app/commands.md",
-    "modules/src/tidewatch/app/ports.md",
-    "modules/src/tidewatch/app/queries.md",
-    "modules/src/tidewatch/cli.md",
-    "modules/src/tidewatch/domain/overview.md",
-    "modules/src/tidewatch/domain/events.md",
-    "modules/src/tidewatch/domain/rules.md",
-    "modules/src/tidewatch/domain/units.md",
-    "modules/src/tidewatch/infra/overview.md",
-    "modules/src/tidewatch/infra/clock.md",
-    "modules/src/tidewatch/infra/config.md",
-    "modules/src/tidewatch/infra/store.md",
-    "modules/src/tidewatch/plugins/overview.md",
-    "modules/src/tidewatch/plugins/sources/overview.md",
-    "modules/src/tidewatch/plugins/sources/buoy_csv.md",
-    "modules/src/tidewatch/plugins/sources/dredge_log.md",
-    "modules/src/tidewatch/plugins/sources/estuary_mqtt.md",
-    "modules/src/tidewatch/plugins/sources/ferry_logger.md",
-    "modules/src/tidewatch/plugins/sources/harbour_json.md",
-    "modules/src/tidewatch/plugins/sources/jetty_text.md",
-    "modules/src/tidewatch/plugins/sources/lock_gate.md",
-    "modules/src/tidewatch/plugins/sources/marina_modbus.md",
-    "modules/src/tidewatch/plugins/sources/mooring_pins.md",
-    "modules/src/tidewatch/plugins/sources/pier_xml.md",
-    "modules/src/tidewatch/plugins/sources/quay_serial.md",
-    "modules/src/tidewatch/plugins/sources/weir_levels.md"
-  ]
+  "contributorDocument": "notes/field-notes.md"
 }

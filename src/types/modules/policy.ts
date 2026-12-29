@@ -53,7 +53,7 @@ export const PolicyPack = z.strictObject({
   authority: Authority,
   appliesTo: Globs,
   activities: z.array(Activity).min(1),
-  /** One line saying what the pack covers; init shows it so the model can choose built-ins. */
+  /** One line saying what the pack covers; `config packs --list` shows it beside each built-in. */
   description: z.string().min(1).optional(),
   source: z.strictObject({
     location: z.string().min(1),

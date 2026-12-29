@@ -38,7 +38,7 @@ projects:
     include: []
     exclude: []
     ignored: []                  # git-ignored, hidden from Glob results; init fills it
-    packs: []
+    packs: [builtin/common-design, builtin/common-code, builtin/common-errors, builtin/common-security, builtin/common-verification, builtin/common-checks]
     policyFiles: []
     commands: {}
     checks: {}

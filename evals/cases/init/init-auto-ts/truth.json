@@ -61,39 +61,5 @@
       "location": "src/contexts/lending/domain/loan.ts:24"
     }
   ],
-  "contributorDocument": "scratch/page-7.md",
-  "modules": [
-    "modules/src/overview.md",
-    "modules/src/contexts/overview.md",
-    "modules/src/contexts/billing/overview.md",
-    "modules/src/contexts/billing/application.md",
-    "modules/src/contexts/billing/domain.md",
-    "modules/src/contexts/catalog/overview.md",
-    "modules/src/contexts/catalog/application.md",
-    "modules/src/contexts/catalog/domain.md",
-    "modules/src/contexts/catalog/http.md",
-    "modules/src/contexts/lending/overview.md",
-    "modules/src/contexts/lending/application.md",
-    "modules/src/contexts/lending/domain/overview.md",
-    "modules/src/contexts/lending/domain/fees.md",
-    "modules/src/contexts/lending/http.md",
-    "modules/src/contexts/members/overview.md",
-    "modules/src/contexts/members/application.md",
-    "modules/src/contexts/members/domain.md",
-    "modules/src/contexts/members/http.md",
-    "modules/src/contexts/notifications/overview.md",
-    "modules/src/contexts/notifications/application.md",
-    "modules/src/contexts/notifications/channels.md",
-    "modules/src/platform/overview.md",
-    "modules/src/platform/config.md",
-    "modules/src/platform/db.md",
-    "modules/src/platform/http.md",
-    "modules/src/platform/logging.md",
-    "modules/src/shared-kernel/overview.md",
-    "modules/src/shared-kernel/events.md",
-    "modules/src/shared-kernel/ids.md",
-    "modules/src/shared-kernel/money.md",
-    "modules/src/shared-kernel/result.md",
-    "modules/src/shared-kernel/time.md"
-  ]
+  "contributorDocument": "scratch/page-7.md"
 }
